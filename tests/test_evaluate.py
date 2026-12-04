@@ -17,10 +17,32 @@ INACTIVE = {"loc-vpn-config", "pitfall-ps-profile-slow", "fact-java-version"}
 SHADOWED = "proc-pytest-default"
 
 
+CARD_DIRS = (Path("personal") / "cards", Path("project") / ".cursor" / "memory" / "cards")
+# Each task is reachable through exactly one scoring route; see tests/eval/cases.yaml.
+GLOB_POSITIVES = ("给 src/api 的客户端加请求", "上游接口偶尔卡死")
+GLOB_NEGATIVE = "docs 下的笔记提到请求挂起（只有 src/api 的卡匹配，路径不符，不应返回）"
+ONLY_VIA = (
+    "换成清华的 PyPI 源（只能靠正文命中）",
+    "脚本要求 v20.19 以上（只能靠 value 命中）",
+    "转视频要用 ffmpeg（只能靠 path 命中）",
+    "git 的工作流约定（只能靠 subject 命中）",
+    "项目依赖 node.js 运行时（只能靠触发词子串命中）",
+    "讨论迁移到 PostgreSQL（只能靠触发词子串命中）",
+    "用 poetry 还是 venv 建环境（只有第二个关键词命中）",
+)
+
+
+def _copy_corpus(root: Path) -> Path:
+    """Copy only the cards and cases, never runtime logs or baselines left in tests/eval."""
+    for sub in CARD_DIRS:
+        shutil.copytree(EVAL / sub, root / sub)
+    shutil.copy(EVAL / "cases.yaml", root / "cases.yaml")
+    return root
+
+
 @pytest.fixture
 def corpus(tmp_path, monkeypatch):
-    root = tmp_path / "eval"
-    shutil.copytree(EVAL, root)
+    root = _copy_corpus(tmp_path / "eval")
     monkeypatch.setenv("MEMORY_HOME", str(root / "personal"))
     monkeypatch.setenv("MEMCTL_TODAY", TODAY.isoformat())
     return root
@@ -76,6 +98,48 @@ def test_retrieval_never_returns_inactive_or_shadowed_cards(corpus):
         path = str(corpus / "project" / case["path"]) if case.get("path") else None
         ids = {h.card.id for h in recall.search(case["keywords"], corpus / "project", TODAY, path=path)}
         assert not ids & (INACTIVE | {SHADOWED}), case["task"]
+
+
+def _ranked(corpus, case):
+    path = str(corpus / "project" / case["path"]) if case.get("path") else None
+    return [h.card.id for h in recall.search(case["keywords"], corpus / "project", TODAY, path=path)]
+
+
+def test_retrieval_probes_each_scoring_route(corpus):
+    cases = {c["task"]: c for c in evaluate.load_cases(corpus / "cases.yaml")}
+    for task in GLOB_POSITIVES:
+        assert _ranked(corpus, cases[task])[:1] == cases[task]["expect"], task
+    assert _ranked(corpus, cases[GLOB_NEGATIVE]) == []
+    for task in ONLY_VIA:
+        assert cases[task]["expect"][0] in _ranked(corpus, cases[task]), task
+
+
+def test_retrieval_misses_and_false_hits_snapshot(corpus):
+    # Pinned on purpose: when recall improves or regresses, update this list deliberately.
+    result = evaluate.retrieval(evaluate.load_cases(corpus / "cases.yaml"), corpus / "project", TODAY)
+    assert sorted(result["misses"]) == ["终端输出全是方块字符（只有同义词，关键词检索预期会漏）"]
+    assert sorted(result["false_hits"]) == []
+
+
+def test_corpus_tests_ignore_runtime_files_in_source(tmp_path, monkeypatch):
+    planted = []
+    for name, text in (("eval-baseline.json", json.dumps({"retrieval": {"hit_at_1": 0.0}})),
+                       (recall.USAGE_LOG, json.dumps({"ts": "2026-12-03T10:00:00", "id": "pref-reply-chinese"}) + "\n")):
+        path = EVAL / "personal" / name
+        if not path.exists():
+            path.write_text(text, encoding="utf-8")
+            planted.append(path)
+    try:
+        root = _copy_corpus(tmp_path / "eval")
+        assert not (root / "personal" / "eval-baseline.json").exists()
+        assert not (root / "personal" / recall.USAGE_LOG).exists()
+        monkeypatch.setenv("MEMORY_HOME", str(root / "personal"))
+        test_retrieval_meets_regression_thresholds(root)
+        test_retrieval_misses_and_false_hits_snapshot(root)
+        test_retrieval_probes_each_scoring_route(root)
+    finally:
+        for path in planted:
+            path.unlink()
 
 
 def test_retrieval_does_not_write_usage(corpus):
@@ -268,8 +332,50 @@ def test_render_with_baseline_shows_deltas(corpus):
     baseline["retrieval"]["hit_at_1"] = result["retrieval"]["hit_at_1"] - 0.1
     text = evaluate.render(result, baseline)
     assert "检索命中率" in text and "hit@8" in text
-    assert "较基线 +0.10" in text
-    assert "较基线 +0.00" in text
+    assert "较基线 +0.10，变好" in text
+    assert "较基线 +0.00，持平" in text
+
+
+def _line(text, prefix):
+    return next(line for line in text.splitlines() if line.startswith(prefix))
+
+
+def test_render_marks_delta_direction(corpus):
+    result = evaluate.run(corpus / "project", TODAY, NOW, cases_path=corpus / "cases.yaml")
+    r = result["retrieval"]
+    baseline = json.loads(json.dumps(result))
+    baseline["retrieval"].update(hit_at_1=r["hit_at_1"] + 0.1, false_recall=r["false_recall"] + 0.1,
+                                 mrr=r["mrr"] - 0.05)
+    text = evaluate.render(result, baseline)
+    assert "较基线 -0.10，变差" in _line(text, "- hit@1")
+    assert "较基线 -0.10，变好" in _line(text, "- 反例误召回率")
+    assert "较基线 +0.05，变好" in _line(text, "- MRR")
+
+
+def test_render_marks_token_and_rate_directions(env):
+    _events(env, [{"ts": "2026-11-20T10:00:00", "kind": "inject", "tokens": 400, "hot_lines": 2},
+                  {"ts": "2026-11-21T10:00:00", "kind": "recall", "hits": 0, "tokens": 40}])
+    _log(env.personal, recall.USAGE_LOG, [{"ts": "2026-11-20T10:00:00", "id": "card-a"}])
+    result = evaluate.run(env.project, TODAY, NOW)
+    baseline = json.loads(json.dumps(result))
+    baseline["tokens"].update(inject_avg=300, inject_within_target=0.5, recall_avg=50, recall_zero_hit_rate=0.5)
+    baseline["wrong_memory"]["rate"] = 0.5
+    text = evaluate.render(result, baseline)
+    inject, recall_line = _line(text, "- 注入"), _line(text, "- recall 输出")
+    assert "较基线 +100.0，变差" in inject and "较基线 +0.50，变好" in inject
+    assert "较基线 -10.0，变好" in recall_line and "较基线 +0.50，变差" in recall_line
+    assert "较基线 -0.50，变好" in _line(text, "- 被 recall 命中的卡")
+
+
+def test_render_skips_retrieval_deltas_when_cases_differ(corpus):
+    result = evaluate.run(corpus / "project", TODAY, NOW, cases_path=corpus / "cases.yaml")
+    assert result["retrieval"]["cases_file"] == str((corpus / "cases.yaml").resolve())
+    for change in ({"cases_file": str(corpus / "other.yaml")}, {"cases": result["retrieval"]["cases"] - 1}):
+        baseline = json.loads(json.dumps(result))
+        baseline["retrieval"].update(change)
+        text = evaluate.render(result, baseline)
+        section = text.split("## 错误记忆率")[0]
+        assert "基线用例不同" in section and "较基线" not in section
 
 
 def test_baseline_roundtrip(env):
@@ -291,9 +397,9 @@ def _eval(capsys, *argv):
 
 
 def test_cli_eval_against_corpus(env, tmp_path, capsys):
-    root = tmp_path / "corpus"
-    shutil.copytree(EVAL, root)
-    args = ["--cases", str(root / "cases.yaml"), "--memory-home", str(root / "personal"), "--project", str(root / "project")]
+    root = _copy_corpus(tmp_path / "corpus")
+    home = ["--memory-home", str(root / "personal"), "--project", str(root / "project")]
+    args = ["--cases", str(root / "cases.yaml"), *home]
     code, out, _ = _eval(capsys, *args)
     assert code == 0 and "检索命中率" in out and "较基线" not in out
     assert os.environ["MEMORY_HOME"] == str(env.personal)
@@ -302,7 +408,11 @@ def test_cli_eval_against_corpus(env, tmp_path, capsys):
     assert code == 0 and (root / "personal" / "eval-baseline.json").exists()
     assert not (env.personal / "eval-baseline.json").exists()
     code, out, _ = _eval(capsys, *args)
-    assert "较基线 +0.00" in out
+    assert "较基线 +0.00，持平" in out
+
+    shutil.copy(root / "cases.yaml", root / "other.yaml")
+    code, out, _ = _eval(capsys, "--cases", str(root / "other.yaml"), *home)
+    assert code == 0 and "基线用例不同" in out
 
     code, out, _ = _eval(capsys, *args, "--json")
     data = json.loads(out)

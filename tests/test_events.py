@@ -1,5 +1,6 @@
 import json
 from datetime import datetime
+from types import SimpleNamespace
 
 from factory import put_card, write_transcript
 from memlib import cli, events, hot, recall, store
@@ -130,6 +131,24 @@ def test_stop_records_correction_without_flagged_cards(env):
     load_hook("stop_hook").handle(payload(transcript, env))
     [event] = events.read(kind="correction")
     assert event["flagged"] == [] and event["subjects"] == []
+
+
+def test_stop_subjects_resolve_each_id_once_project_first(env):
+    project = store.get_layer("project", env.project)
+    personal = store.get_layer("personal", env.project)
+    put_card(project, id="pitfall-proj", scope="project", subject="proj.subject")
+    put_card(personal, id="pitfall-pers", subject="pers.subject")
+    calls = []
+
+    def find_card(layer, card_id, sub):
+        calls.append((layer.name, card_id))
+        return store.find_card(layer, card_id, sub)
+
+    fake = SimpleNamespace(layers=store.layers, find_card=find_card)
+    subjects = load_hook("stop_hook")._subjects(["pitfall-proj", "pitfall-pers", "missing-card"], env.project, fake)
+    assert subjects == ["proj.subject", "pers.subject"]
+    assert calls == [("project", "pitfall-proj"), ("project", "pitfall-pers"), ("personal", "pitfall-pers"),
+                     ("project", "missing-card"), ("personal", "missing-card")]
 
 
 def test_stop_without_correction_records_nothing(env):

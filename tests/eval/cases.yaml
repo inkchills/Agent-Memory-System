@@ -87,7 +87,29 @@
 - task: React 组件状态管理
   keywords: [react, redux]
   expect: []
-- task: docs 下的笔记提到超时（路径不在 src/api，不应返回）
-  keywords: [timeout, 超时]
+- task: docs 下的笔记提到请求挂起（只有 src/api 的卡匹配，路径不符，不应返回）
+  keywords: [timeout, 挂起]
   path: docs/notes.md
   expect: []
+# Probes: each of the following is reachable through exactly one scoring route.
+- task: 换成清华的 PyPI 源（只能靠正文命中）
+  keywords: [清华, pypi]
+  expect: [proc-pip-mirror]
+- task: 脚本要求 v20.19 以上（只能靠 value 命中）
+  keywords: [v20.19]
+  expect: [fact-node-version]
+- task: 转视频要用 ffmpeg（只能靠 path 命中）
+  keywords: [ffmpeg]
+  expect: [loc-video-transcoder]
+- task: git 的工作流约定（只能靠 subject 命中）
+  keywords: [workflow, 工作流]
+  expect: [decision-branch-squash]
+- task: 项目依赖 node.js 运行时（只能靠触发词子串命中）
+  keywords: [node.js]
+  expect: [fact-node-version]
+- task: 讨论迁移到 PostgreSQL（只能靠触发词子串命中）
+  keywords: [postgresql]
+  expect: [decision-db-sqlite]
+- task: 用 poetry 还是 venv 建环境（只有第二个关键词命中）
+  keywords: [poetry, venv]
+  expect: [proc-venv-activate]

@@ -65,11 +65,14 @@ def handle(payload: dict) -> dict:
 def _subjects(card_ids: list, cwd: Path, store) -> list:
     subjects = []
     try:
-        for layer in store.layers(cwd):
-            for card_id in card_ids:
+        layers = store.layers(cwd)
+        for card_id in card_ids:
+            for layer in layers:
                 card = store.find_card(layer, card_id, "cards")
-                if card is not None and card.meta.get("subject") not in subjects:
-                    subjects.append(card.meta.get("subject"))
+                if card is not None:
+                    if card.meta.get("subject") not in subjects:
+                        subjects.append(card.meta.get("subject"))
+                    break
     except Exception:  # a missing subject must not cost the session its follow-up
         _log_error("stop")
     return subjects

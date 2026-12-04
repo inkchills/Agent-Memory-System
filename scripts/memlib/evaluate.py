@@ -14,6 +14,8 @@ WINDOW_DAYS = 30
 WEEKS = 8
 INJECT_TARGET = 450
 BAD_ACTIONS = ("flag", "superseded", "retired", "demote")
+HIGHER_IS_BETTER = {"hit_at_1", "hit_at_k", "mrr", "inject_within_target"}
+LOWER_IS_BETTER = {"false_recall", "rate", "recall_zero_hit_rate", "recall_avg", "inject_avg"}
 
 
 def _is_number(value) -> bool:
@@ -132,6 +134,7 @@ def run(cwd: Path, today: date, now: datetime, cases_path=None) -> dict:
     result = {}
     if cases_path is not None:
         result["retrieval"] = retrieval(load_cases(cases_path), cwd, today)
+        result["retrieval"]["cases_file"] = str(Path(cases_path).resolve())
     result["wrong_memory"] = wrong_memory(cwd, now)
     result["corrections"] = corrections(now)
     result["tokens"] = tokens(now)
@@ -147,14 +150,32 @@ def _metric(result: dict, baseline: dict | None, section: str, key: str, digits:
     text = _fmt(value, digits)
     old = ((baseline or {}).get(section) or {}).get(key)
     if _is_number(value) and _is_number(old):
-        text += f"（较基线 {value - old:+.{digits}f}）"
+        delta = value - old
+        if round(delta, digits) == 0:
+            verdict = "持平"
+        elif key in HIGHER_IS_BETTER:
+            verdict = "变好" if delta > 0 else "变差"
+        elif key in LOWER_IS_BETTER:
+            verdict = "变好" if delta < 0 else "变差"
+        else:
+            verdict = "变化"
+        text += f"（较基线 {delta:+.{digits}f}，{verdict}）"
     return text
+
+
+def _retrieval_comparable(current: dict, base: dict) -> bool:
+    return base.get("cases_file") == current.get("cases_file") and base.get("cases") == current["cases"]
 
 
 def render(result: dict, baseline: dict | None = None) -> str:
     out = ["# 记忆评估报告"]
     r = result.get("retrieval")
     if r:
+        base_r = (baseline or {}).get("retrieval")
+        note = None
+        if isinstance(base_r, dict) and not _retrieval_comparable(r, base_r):
+            note = f"- 基线用例不同（基线：{base_r.get('cases_file')}，{base_r.get('cases')} 条），不比较检索差值"
+            baseline = {k: v for k, v in baseline.items() if k != "retrieval"}
         out += [
             f"\n## 检索命中率（用例 {r['cases']} 条：正例 {r['positives']}，反例 {r['negatives']}）",
             f"- hit@1：{_metric(result, baseline, 'retrieval', 'hit_at_1')}",
@@ -162,6 +183,8 @@ def render(result: dict, baseline: dict | None = None) -> str:
             f"- MRR：{_metric(result, baseline, 'retrieval', 'mrr')}",
             f"- 反例误召回率：{_metric(result, baseline, 'retrieval', 'false_recall')}",
         ]
+        if note:
+            out.append(note)
         if r["misses"]:
             out.append("- 未命中：" + "；".join(r["misses"]))
         if r["false_hits"]:
