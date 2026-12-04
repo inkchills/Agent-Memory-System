@@ -45,8 +45,9 @@ def handle(payload: dict) -> dict:
     if found.hits.get("correction"):
         st = Path(transcript).stat()
         started = datetime.fromtimestamp(getattr(st, "st_birthtime", st.st_ctime)).replace(microsecond=0)
-        flagged = lifecycle.flag_review(recall.hit_ids_since(started), cwd, f"user correction in {conversation}")
-        events.record("correction", conversation=conversation, flagged=flagged, subjects=_subjects(flagged, cwd, store))
+        hit = sorted(recall.hit_ids_since(started))
+        flagged = lifecycle.flag_review(hit, cwd, f"user correction in {conversation}")
+        events.record("correction", conversation=conversation, hit=hit, flagged=flagged, subjects=_subjects(hit, cwd, store))
     if found.should_distill:
         pending = True
         response = {"followup_message": FOLLOWUP.format(summary=found.summary(), transcript=transcript, skill=SKILL_PATH)}

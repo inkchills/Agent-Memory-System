@@ -73,6 +73,26 @@ def test_correction_flags_cards_hit_in_conversation(env):
     assert store.find_card(personal, card.id, "cards").meta["needs_review"] is True
 
 
+def test_repeated_correction_on_flagged_card_counts_subject(env):
+    from memlib import clock, evaluate, events
+
+    hook = load_hook("stop_hook")
+    personal = store.get_layer("personal", env.project)
+    card = put_card(personal)
+    for conversation in ("c1", "c2"):
+        transcript = env.tmp / f"{conversation}.jsonl"
+        turns = [("user", "PowerShell 乱码怎么办"), ("assistant", "先设 UTF8")]
+        write_transcript(transcript, turns)
+        recall.record_usage([recall.Hit(card, personal, 1)])
+        write_transcript(transcript, turns + [("user", "不对，还是乱码"), ("assistant", "抱歉")])
+        hook.handle(payload(transcript, env, conversation))
+    first, second = events.read(kind="correction")
+    assert (first["hit"], first["flagged"]) == ([card.id], [card.id])
+    assert (second["hit"], second["flagged"]) == ([card.id], [])
+    assert first["subjects"] == second["subjects"] == ["powershell.output-encoding"]
+    assert evaluate.corrections(clock.now())["repeated_subjects"] == ["powershell.output-encoding"]
+
+
 def test_stop_main_is_ascii_and_never_raises(env):
     script = HOOKS / "stop_hook.py"
     broken = subprocess.run([sys.executable, str(script)], input=b"not json", capture_output=True)
