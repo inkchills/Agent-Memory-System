@@ -1,3 +1,4 @@
+import shutil
 import subprocess
 
 import pytest
@@ -141,12 +142,69 @@ def test_init_layer_with_git_ignores_logs_and_state(env, monkeypatch):
                        "hook-state.json.*.tmp", "hook-errors.jsonl", "events.jsonl", "eval-baseline.json"]
 
 
-def test_init_layer_keeps_existing_gitignore(env, monkeypatch):
+def test_init_layer_appends_missing_ignores_to_existing_gitignore(env, monkeypatch):
     monkeypatch.setattr(store.subprocess, "run", _fake_run())
     root = env.tmp / "fresh"
     root.mkdir()
-    (root / ".gitignore").write_text("custom\n", encoding="utf-8")
+    (root / ".gitignore").write_text("custom\ninbox.jsonl\nusage.jsonl", encoding="utf-8")
     store.init_layer(root, git=True)
-    assert (root / ".gitignore").read_text(encoding="utf-8") == "custom\n"
+    lines = (root / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert lines[:3] == ["custom", "inbox.jsonl", "usage.jsonl"]
+    assert lines[3:] == [name for name in store.GIT_IGNORED if name not in ("inbox.jsonl", "usage.jsonl")]
+    store.init_layer(root, git=True)
+    assert (root / ".gitignore").read_text(encoding="utf-8").splitlines() == lines
     store.init_layer(env.tmp / "plain", git=False)
     assert not (env.tmp / "plain" / ".gitignore").exists()
+
+
+def test_init_layer_untracks_ignored_files_in_existing_repo(env, monkeypatch):
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(store.subprocess, "run", run)
+    root = env.tmp / "old"
+    (root / ".git").mkdir(parents=True)
+    store.init_layer(root, git=True)
+    assert calls == [["git", "-C", str(root), "rm", "-r", "--cached", "--ignore-unmatch", "-q", name]
+                     for name in store.GIT_IGNORED]
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")
+def test_init_layer_migrates_real_repo(env):
+    root = env.tmp / "old"
+    root.mkdir()
+    git = ["git", "-C", str(root)]
+    subprocess.run([*git, "init", "-q"], check=True)
+    (root / ".gitignore").write_text("usage.jsonl\n", encoding="utf-8")
+    (root / "events.jsonl").write_text("{}\n", encoding="utf-8")
+    (root / "keep.md").write_text("x\n", encoding="utf-8")
+    subprocess.run([*git, "add", "-A"], check=True)
+    store.init_layer(root, git=True)
+    tracked = subprocess.run([*git, "ls-files"], capture_output=True, text=True, check=True).stdout.split()
+    assert "events.jsonl" not in tracked and "keep.md" in tracked
+    assert (root / "events.jsonl").exists()
+
+
+def test_init_layer_warns_when_untracking_fails(env, monkeypatch, capsys):
+    monkeypatch.setattr(store.subprocess, "run", _fake_run(128, stderr="fatal: not a git repository\nmore"))
+    root = env.tmp / "old"
+    (root / ".git").mkdir(parents=True)
+    store.init_layer(root, git=True)
+    err = capsys.readouterr().err
+    assert f"warning: git rm --cached failed in {root}: fatal: not a git repository" in err
+
+
+def test_init_layer_fresh_repo_skips_untracking(env, monkeypatch):
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(store.subprocess, "run", run)
+    root = env.tmp / "fresh"
+    store.init_layer(root, git=True)
+    assert calls == [["git", "init", "-q", str(root)]]

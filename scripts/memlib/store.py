@@ -66,14 +66,45 @@ def get_layer(name: str, cwd: Path | None = None) -> Layer:
 def init_layer(root: Path, git: bool) -> None:
     for sub in SUBDIRS:
         (root / sub).mkdir(parents=True, exist_ok=True)
-    ignore = root / ".gitignore"
-    if git and not ignore.exists():
-        ignore.write_text("".join(f"{name}\n" for name in GIT_IGNORED), encoding="utf-8")
-    if git and not (root / ".git").exists():
+    if not git:
+        return
+    _update_gitignore(root / ".gitignore")
+    if (root / ".git").exists():
+        _untrack_ignored(root)
+        return
+    try:
+        subprocess.run(["git", "init", "-q", str(root)], check=False)
+    except FileNotFoundError:
+        print(f"warning: git not found; {root} is not versioned", file=sys.stderr)
+
+
+def _update_gitignore(path: Path) -> None:
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    present = {line.strip() for line in text.splitlines()}
+    missing = [name for name in GIT_IGNORED if name not in present]
+    if not missing:
+        return
+    if text and not text.endswith("\n"):
+        text += "\n"
+    path.write_text(text + "".join(f"{name}\n" for name in missing), encoding="utf-8")
+
+
+def _untrack_ignored(root: Path) -> None:
+    """Layers created before a name joined GIT_IGNORED may still track it; `git add -A` would keep committing it."""
+    for name in GIT_IGNORED:
         try:
-            subprocess.run(["git", "init", "-q", str(root)], check=False)
+            result = subprocess.run(
+                ["git", "-C", str(root), "rm", "-r", "--cached", "--ignore-unmatch", "-q", name],
+                capture_output=True, check=False, text=True, encoding="utf-8", errors="replace",
+            )
         except FileNotFoundError:
             print(f"warning: git not found; {root} is not versioned", file=sys.stderr)
+            return
+        if result.returncode != 0:
+            output = ((result.stdout or "") + (result.stderr or "")).strip()
+            first = output.splitlines()[0] if output else ""
+            print(f"warning: git rm --cached failed in {root}: {first}", file=sys.stderr)
+            return
 
 
 def list_cards(layer: Layer, sub: str = "cards", errors: list[str] | None = None) -> list[C.Card]:
