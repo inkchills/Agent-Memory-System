@@ -36,6 +36,7 @@ python $M init
 | `python $M lint` | 发布前检查格式与冲突 |
 | `python $M hot` | 预览常驻上下文 |
 | `python $M audit [--mark-reviewed]` | 审计报告 / 记录一次审核完成 |
+| `python $M eval [--cases <文件>] [--memory-home <目录>] [--project <目录>] [--save-baseline] [--json]` | 评估报告：检索命中率（需 `--cases`）、错误记忆率、纠正趋势、token 预算 |
 | `python $M inbox list` / `inbox done <记录路径> [--reason "<原因>"]` | 待提炼队列（移除会写入个人层审计日志） |
 | `python $M inbox prune` | 清理过期或格式损坏的待提炼记录 |
 | `python $M init` | 初始化个人层（一次性） |
@@ -152,6 +153,14 @@ verify:
 ## 流程三：审计（/memory-system audit）
 
 运行 `audit`，向用户转述报告。脚本已自动处理的失效（路径不存在、验证命令不可用）只需告知；其余每一项都先问用户再处理。
+
+同时运行 `python $M eval`，把错误记忆率、重复出错的主题和 token 预算一并转述给用户。
+
+## 评估
+
+- `eval` 不带 `--cases` 时只读真实日志（`usage.jsonl`、`audit.jsonl`、`events.jsonl`）。
+- 修改卡片或 recall 逻辑后，运行 `python $M eval --cases <用例文件> --memory-home <样例库>`（样例库即个人层目录；项目层用 `--project <项目目录>`），与基线对比；结果满意后加 `--save-baseline` 存为新基线。
+- 本仓库自带的样例：`--cases tests\eval\cases.yaml --memory-home tests\eval\personal --project tests\eval\project`。样例卡片按 2026-12-04 编写，运行前先设 `$env:MEMCTL_TODAY = "2026-12-04"`，否则卡片会随真实日期逾期。
 
 ## 派发子 agent
 

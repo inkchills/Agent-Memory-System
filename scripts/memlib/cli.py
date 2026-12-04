@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import argparse
+import json
+import os
 import sys
 from pathlib import Path
 
 import yaml
 
-from . import audit, clock, gate, hot, inbox, lifecycle, recall, store
+from . import audit, clock, evaluate, events, gate, hot, inbox, lifecycle, recall, store
 from . import cards as C
 
 
@@ -31,15 +33,16 @@ def cmd_init(args, cwd, today):
 
 def cmd_recall(args, cwd, today):
     hits = recall.search(args.keywords, cwd, today, path=args.path, limit=args.limit)
-    if not hits:
-        print("（没有匹配的记忆）")
-        return 0
-    recall.record_usage(hits)
-    for hit in hits:
+    if hits:
+        recall.record_usage(hits)
         if args.full:
-            print(f"# {hit.layer.name}:{hit.card.id}\n{C.dump(hit.card)}")
+            output = "\n".join(f"# {hit.layer.name}:{hit.card.id}\n{C.dump(hit.card)}" for hit in hits)
         else:
-            print(recall.format_line(hit.card))
+            output = "\n".join(recall.format_line(hit.card) for hit in hits)
+    else:
+        output = "（没有匹配的记忆）"
+    print(output)
+    events.record("recall", keywords=args.keywords, hits=len(hits), tokens=hot.estimate_tokens(output))
     return 0
 
 
@@ -135,6 +138,31 @@ def cmd_lint(args, cwd, today):
     return 1 if problems else 0
 
 
+def cmd_eval(args, cwd, today):
+    saved_home = os.environ.get("MEMORY_HOME")
+    if args.memory_home:
+        os.environ["MEMORY_HOME"] = args.memory_home
+    try:
+        project = Path(args.project) if args.project else cwd
+        try:
+            result = evaluate.run(project, today, clock.now(), cases_path=args.cases)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        if args.json:
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+        else:
+            print(evaluate.render(result, evaluate.load_baseline()))
+        if args.save_baseline:
+            evaluate.save_baseline(result)
+        return 0
+    finally:
+        if saved_home is None:
+            os.environ.pop("MEMORY_HOME", None)
+        else:
+            os.environ["MEMORY_HOME"] = saved_home
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="memctl", description="Layered long-term memory for Cursor agents.")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -188,6 +216,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_inbox)
 
     sub.add_parser("lint").set_defaults(func=cmd_lint)
+
+    p = sub.add_parser("eval")
+    p.add_argument("--cases")
+    p.add_argument("--memory-home")
+    p.add_argument("--project")
+    p.add_argument("--save-baseline", action="store_true")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_eval)
     return parser
 
 

@@ -20,7 +20,7 @@ FOLLOWUP = (
 
 
 def handle(payload: dict) -> dict:
-    from memlib import clock, inbox, lifecycle, recall, signals, store
+    from memlib import clock, events, inbox, lifecycle, recall, signals, store
 
     if payload.get("status") != "completed":
         return {}
@@ -45,7 +45,8 @@ def handle(payload: dict) -> dict:
     if found.hits.get("correction"):
         st = Path(transcript).stat()
         started = datetime.fromtimestamp(getattr(st, "st_birthtime", st.st_ctime)).replace(microsecond=0)
-        lifecycle.flag_review(recall.hit_ids_since(started), cwd, f"user correction in {conversation}")
+        flagged = lifecycle.flag_review(recall.hit_ids_since(started), cwd, f"user correction in {conversation}")
+        events.record("correction", conversation=conversation, flagged=flagged, subjects=_subjects(flagged, cwd, store))
     if found.should_distill:
         pending = True
         response = {"followup_message": FOLLOWUP.format(summary=found.summary(), transcript=transcript, skill=SKILL_PATH)}
@@ -59,6 +60,19 @@ def handle(payload: dict) -> dict:
     except Exception:  # losing the state costs at most a repeated follow-up; losing the response loses the memory
         _log_error("stop")
     return response
+
+
+def _subjects(card_ids: list, cwd: Path, store) -> list:
+    subjects = []
+    try:
+        for layer in store.layers(cwd):
+            for card_id in card_ids:
+                card = store.find_card(layer, card_id, "cards")
+                if card is not None and card.meta.get("subject") not in subjects:
+                    subjects.append(card.meta.get("subject"))
+    except Exception:  # a missing subject must not cost the session its follow-up
+        _log_error("stop")
+    return subjects
 
 
 def _after_last_followup(turns: list, signals) -> list:

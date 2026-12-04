@@ -1,0 +1,93 @@
+# Retrieval benchmark for the synthetic corpus in tests/eval (personal/ and project/).
+# Each case: task (what the agent is doing), keywords (what it would pass to recall),
+# expect (acceptable card ids; [] = nothing should come back), path (optional, relative to project/).
+- task: PowerShell 打印中文出现乱码
+  keywords: [乱码, 中文输出]
+  expect: [pitfall-ps-utf8]
+- task: 终端里中文显示成问号，想设 UTF-8
+  keywords: [encoding, utf-8, 中文]
+  expect: [pitfall-ps-utf8]
+- task: 用 && 串两条命令时报语法错误
+  keywords: [powershell, "&&", 语法错误]
+  expect: [pitfall-ps-chain]
+- task: 调 OpenAI 接口需要 key
+  keywords: [openai, key]
+  expect: [loc-openai-key]
+- task: 找 Claude 的 API 密钥放在哪
+  keywords: [claude, 密钥, 文件]
+  expect: [loc-anthropic-key]
+- task: 排查问题要看调试日志
+  keywords: [调试日志, 目录]
+  expect: [loc-debug-logs]
+- task: 确认本机 node 是哪个版本
+  keywords: [node, version]
+  expect: [fact-node-version]
+- task: 找 Python 解释器装在哪
+  keywords: [python.exe, 路径]
+  expect: [fact-python-path]
+- task: 新功能能不能用 3.12 的语法
+  keywords: [python, 版本, requires-python]
+  expect: [fact-project-python]
+- task: pip install 卡住很慢
+  keywords: [pip install, 慢, 源]
+  expect: [proc-pip-mirror]
+- task: 激活 venv 提示禁止运行脚本
+  keywords: [venv, 禁止运行脚本, ExecutionPolicy]
+  expect: [proc-venv-activate]
+- task: 在这个项目里跑单元测试
+  keywords: [跑测试, pytest]
+  expect: [proc-pytest-project]
+- task: 要不要换成 Postgres
+  keywords: [postgres, 数据库选型]
+  expect: [decision-db-sqlite]
+- task: 修改服务端口配置
+  keywords: [端口, 配置文件]
+  expect: [loc-app-settings]
+- task: 给 src/api 的客户端加请求
+  keywords: [requests, http 调用]
+  path: src/api/client.py
+  expect: [pitfall-api-timeout]
+- task: 上游接口偶尔卡死
+  keywords: [卡死, timeout]
+  path: src/api/orders.py
+  expect: [pitfall-api-timeout]
+- task: 项目里该怎么打日志
+  keywords: [logging, 日志格式]
+  expect: [pref-structlog]
+- task: 写 commit message
+  keywords: [commit message, 格式]
+  expect: [pref-commit-style]
+- task: 回复用户用什么语言
+  keywords: [回复, language]
+  expect: [pref-reply-chinese]
+- task: 功能分支怎么合并回主干
+  keywords: [merge, 主干]
+  expect: [decision-branch-squash]
+- task: 数据存在哪种存储里
+  keywords: [存储, storage]
+  expect: [decision-db-sqlite]
+- task: 测试里和日期有关的断言时好时坏
+  keywords: [flaky, 日期, 测试]
+  expect: [proc-pytest-project]
+- task: 终端输出全是方块字符（只有同义词，关键词检索预期会漏）
+  keywords: [终端, 方块字符, garbled]
+  expect: [pitfall-ps-utf8]
+- task: 查 JDK 版本（卡片已逾期，不应返回）
+  keywords: [java, jdk]
+  expect: []
+- task: 终端启动很慢（卡片置信度低，不应返回）
+  keywords: [启动慢, profile]
+  expect: []
+- task: 连公司 VPN（卡片已失效，不应返回）
+  keywords: [vpn, openvpn]
+  expect: []
+- task: 搭 Kubernetes 集群
+  keywords: [kubernetes, kubectl]
+  expect: []
+- task: React 组件状态管理
+  keywords: [react, redux]
+  expect: []
+- task: docs 下的笔记提到超时（路径不在 src/api，不应返回）
+  keywords: [timeout, 超时]
+  path: docs/notes.md
+  expect: []

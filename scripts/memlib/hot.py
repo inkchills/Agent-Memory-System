@@ -10,6 +10,7 @@ from . import clock, recall, store
 
 HOT_BUDGET = 300
 HOT_WINDOW_DAYS = 30
+HOT_HEADER = "常用记忆："
 USAGE_NOTE = (
     "[memory] 有一个长期记忆系统。遇到下列情况先检索再动手：要找文件、密钥或配置；"
     "要跑依赖环境的命令；在陌生项目里开始任务；准备问用户“X 在哪 / X 怎么做”。\n"
@@ -66,8 +67,20 @@ def render(cwd: Path, today: date) -> str:
     parts = [USAGE_NOTE.format(memctl=memctl_path())]
     lines = build(cwd, today)
     if lines:
-        parts.append("常用记忆：\n" + "\n".join(f"- {line}" for line in lines))
+        parts.append(HOT_HEADER + "\n" + "\n".join(f"- {line}" for line in lines))
     pending = sum(len(store.list_cards(layer, "candidates")) for layer in store.layers(cwd))
     if pending:
         parts.append(f"（有 {pending} 张候选记忆待确认，用户空闲时可提醒运行 /memory-system review）")
     return "\n".join(parts)
+
+
+def count_hot_lines(text: str) -> int:
+    lines = text.splitlines()
+    if HOT_HEADER not in lines:
+        return 0
+    count = 0
+    for line in lines[lines.index(HOT_HEADER) + 1:]:
+        if not line.startswith("- "):
+            break
+        count += 1
+    return count

@@ -1,0 +1,8 @@
+usage.jsonl
+inbox.jsonl
+hook-state.json
+hook-state.json.tmp
+hook-state.json.*.tmp
+hook-errors.jsonl
+events.jsonl
+eval-baseline.json

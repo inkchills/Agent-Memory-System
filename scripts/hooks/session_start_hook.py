@@ -14,7 +14,7 @@ PYYAML_HINT = f"missing dependency PyYAML: run python -m pip install -r {SKILL_D
 
 
 def handle(payload: dict) -> dict:
-    from memlib import clock, hot, inbox
+    from memlib import clock, events, hot, inbox
 
     roots = payload.get("workspace_roots") or []
     cwd = Path(roots[0]) if roots else Path.home()
@@ -25,10 +25,14 @@ def handle(payload: dict) -> dict:
         except Exception:  # upkeep failures must not cost the session its hot set
             _log_error("sessionStart")
     try:
-        return {"additional_context": hot.render(cwd, today)}
+        context = hot.render(cwd, today)
+        hot_lines = hot.count_hot_lines(context)
     except Exception:  # a broken card must not cost the session its usage note
         _log_error("sessionStart")
-        return {"additional_context": hot.USAGE_NOTE.format(memctl=hot.memctl_path())}
+        context = hot.USAGE_NOTE.format(memctl=hot.memctl_path())
+        hot_lines = 0
+    events.record("inject", tokens=hot.estimate_tokens(context), hot_lines=hot_lines)
+    return {"additional_context": context}
 
 
 def _log_error(hook: str) -> None:
