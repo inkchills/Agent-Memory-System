@@ -41,6 +41,10 @@ class VerifyFailed(Exception):
     """The command is allowed but did not produce a usable output."""
 
 
+class VerifyUnavailable(VerifyFailed):
+    """The command's executable cannot be found, so it will not succeed on retry."""
+
+
 def _entropy(text: str) -> float:
     counts = Counter(text)
     return -sum(n / len(text) * math.log2(n / len(text)) for n in counts.values())
@@ -129,7 +133,7 @@ def run_verify(cmd: str, timeout: float = TIMEOUT_SECONDS) -> str:
             return "open" if sock.connect_ex(("127.0.0.1", int(argv[1]))) == 0 else "closed"
     executable = _resolve_executable(argv[0])
     if not executable:
-        raise VerifyFailed(f"command not found: {argv[0]}")
+        raise VerifyUnavailable(f"command not found: {argv[0]}")
     full = [executable, *argv[1:]]
     if executable.lower().endswith((".cmd", ".bat")):
         full = [str(SYSTEM32 / "cmd.exe"), "/c", *full]

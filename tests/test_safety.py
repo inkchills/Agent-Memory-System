@@ -94,6 +94,11 @@ def test_run_verify_missing_tool():
         safety.run_verify("definitely-not-a-tool-xyz --version")
 
 
+def test_run_verify_missing_tool_is_unavailable():
+    with pytest.raises(safety.VerifyUnavailable, match="command not found"):
+        safety.run_verify("definitely-not-a-tool-xyz --version")
+
+
 def _fake_popen(monkeypatch, results):
     spawns = []
 

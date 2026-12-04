@@ -24,10 +24,12 @@ class Report:
     conflicts: list[str] = field(default_factory=list)
     auto_published: list[str] = field(default_factory=list)
     candidates: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
     hot_tokens: int = 0
 
     def render(self) -> str:
         sections = [
+            ("审计出错", self.errors),
             ("已自动标为失效", self.stale),
             ("事实重新验证", self.reverified),
             ("自上次审核以来自动发布", self.auto_published),
@@ -55,30 +57,39 @@ def _last_review_ts() -> str:
 
 
 def mark_reviewed() -> None:
-    store.append_log(store.personal_root(), "audit.jsonl", {"action": REVIEW_MARK})
+    layer = store.Layer("personal", store.personal_root())
+    store.append_log(layer.root, "audit.jsonl", {"action": REVIEW_MARK})
+    store.git_commit(layer, "memctl: review mark")
 
 
-def _next_id(layer: store.Layer, card_id: str) -> str:
+def _next_id(card_id: str, cwd: Path) -> str:
     base = re.sub(r"-v\d+$", "", card_id)
     n = 2
-    while store.id_exists(layer, f"{base}-v{n}"):
+    while any(store.id_exists(layer, f"{base}-v{n}") for layer in store.layers(cwd)):
         n += 1
     return f"{base}-v{n}"
 
 
-def _reverify(layer: store.Layer, card: C.Card, cwd: Path, today: date) -> str | None:
+def _reverify(layer: store.Layer, card: C.Card, cwd: Path, today: date) -> tuple[str, str] | None:
+    """Return None when the value still holds, else (section, line).
+
+    Section is "stale", "reverified" or "transient"; only "transient" leaves the store untouched.
+    """
     meta = card.meta
     tag = f"{layer.name}:{card.id}"
     try:
         output = safety.run_verify(str(meta["verify"]["cmd"]))
-    except (safety.VerifyRejected, safety.VerifyFailed) as exc:
-        lifecycle.mark_stale(layer, card, f"verify failed: {exc}")
-        return f"{tag} 验证命令不可用，已标为失效（{exc}）"
+    except (safety.VerifyRejected, safety.VerifyUnavailable) as exc:
+        lifecycle.mark_stale(layer, card, f"verify unavailable: {exc}")
+        return "stale", f"{tag} 验证命令不可用，已标为失效（{exc}）"
+    except safety.VerifyFailed as exc:
+        return "transient", f"{tag} 验证暂时失败，本次未改动（{exc}）"
     if output == str(meta["value"]):
         meta["last_verified"] = today
         store.write_card(layer, card, "cards")
+        store.audit(layer, "reverify", card.id)
         return None
-    new_id = _next_id(layer, card.id)
+    new_id = _next_id(card.id, cwd)
     new_meta = {k: v for k, v in meta.items() if k not in ("review_after", "last_verified")}
     new_meta.update({
         "id": new_id,
@@ -96,9 +107,9 @@ def _reverify(layer: store.Layer, card: C.Card, cwd: Path, today: date) -> str |
     store.audit(layer, "candidate", new_id, subject=meta["subject"])
     result = lifecycle.publish(new_id, cwd, today, auto=True)
     if result.ok:
-        return f"{tag} → {new_id}：值从 {meta['value']} 变为 {output}，已自动替代"
+        return "reverified", f"{tag} → {new_id}：值从 {meta['value']} 变为 {output}，已自动替代"
     lifecycle.mark_stale(layer, card, f"value changed to {output!r}")
-    return f"{tag} 值变为 {output}，新卡 {new_id} 未通过校验（{'; '.join(result.errors)}），旧卡已标为失效，新卡待审"
+    return "stale", f"{tag} 值变为 {output}，新卡 {new_id} 未通过校验（{'; '.join(result.errors)}），旧卡已标为失效，新卡待审"
 
 
 def conflicts(layer: store.Layer) -> list[str]:
@@ -111,34 +122,51 @@ def conflicts(layer: store.Layer) -> list[str]:
     return found
 
 
+def _check_card(layer: store.Layer, card: C.Card, cwd: Path, today: date, used, report: Report) -> bool:
+    """Classify one published card into the report; return True if the store was changed."""
+    meta = card.meta
+    tag = f"{layer.name}:{card.id}"
+    touched = False
+    if meta["type"] == "location" and not C.expand_path(meta["path"]).exists():
+        lifecycle.mark_stale(layer, card, "path missing")
+        report.stale.append(f"{tag}（路径不存在：{meta['path']}）")
+        return True
+    if meta["type"] == "fact" and meta.get("verify"):
+        outcome = _reverify(layer, card, cwd, today)
+        touched = outcome is None or outcome[0] != "transient"
+        if outcome is not None:
+            section, line = outcome
+            (report.stale if section == "stale" else report.reverified).append(line)
+            if section != "transient":
+                return touched
+    review_after = C.as_date(meta.get("review_after"))
+    if review_after and review_after + timedelta(days=C.OVERDUE_GRACE_DAYS) < today:
+        report.overdue.append(tag)
+    elif review_after and review_after <= today:
+        report.due.append(tag)
+    if C.as_date(meta["created"]) <= today - timedelta(days=UNUSED_DAYS) and not used[card.id]:
+        report.unused.append(tag)
+    if meta.get("needs_review"):
+        report.needs_review.append(tag)
+    return touched
+
+
 def run(cwd: Path, today: date) -> Report:
     report = Report()
     last_review = _last_review_ts()
     used = recall.usage_counts(datetime.combine(today - timedelta(days=UNUSED_DAYS), datetime.min.time()))
     for layer in store.layers(cwd):
+        touched = False
         for card in store.list_cards(layer):
-            meta = card.meta
-            tag = f"{layer.name}:{card.id}"
-            if meta.get("status") != "published":
+            if card.meta.get("status") != "published":
                 continue
-            if meta["type"] == "location" and not C.expand_path(meta["path"]).exists():
-                lifecycle.mark_stale(layer, card, "path missing")
-                report.stale.append(f"{tag}（路径不存在：{meta['path']}）")
-                continue
-            if meta["type"] == "fact" and meta.get("verify"):
-                line = _reverify(layer, card, cwd, today)
-                if line:
-                    report.reverified.append(line)
-                    continue
-            review_after = C.as_date(meta.get("review_after"))
-            if review_after and review_after + timedelta(days=C.OVERDUE_GRACE_DAYS) < today:
-                report.overdue.append(tag)
-            elif review_after and review_after <= today:
-                report.due.append(tag)
-            if C.as_date(meta["created"]) <= today - timedelta(days=UNUSED_DAYS) and not used[card.id]:
-                report.unused.append(tag)
-            if meta.get("needs_review"):
-                report.needs_review.append(tag)
+            try:
+                touched = _check_card(layer, card, cwd, today, used, report) or touched
+            except Exception as exc:
+                report.errors.append(f"{layer.name}:{card.id}: {exc}")
+                touched = True
+        if touched:
+            store.git_commit(layer, "memctl: audit")
         report.conflicts.extend(conflicts(layer))
         report.candidates.extend(f"{layer.name}:{c.id}" for c in store.list_cards(layer, "candidates"))
         report.auto_published.extend(
