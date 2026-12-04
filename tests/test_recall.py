@@ -35,6 +35,13 @@ def test_project_layer_wins_same_subject(env):
     assert [(h.layer.name, h.card.id) for h in hits] == [("project", "pitfall-ps-utf8-proj")]
 
 
+def test_overridden_personal_card_hidden_when_project_card_misses(env):
+    personal, project = layers(env)
+    put_card(personal, subject="shell.output-encoding", triggers=["powershell"])
+    put_card(project, id="pitfall-ps-utf8-proj", scope="project", subject="shell.output-encoding", triggers=["pwsh"], body="先设 UTF8 再输出中文。")
+    assert recall.search(["powershell"], env.project, TODAY) == []
+
+
 def test_inactive_cards_excluded(env):
     personal, _ = layers(env)
     put_card(personal, id="a-stale", subject="s1", status="stale")
@@ -49,6 +56,32 @@ def test_glob_scope_respects_path(env):
     assert recall.search(["api"], env.project, TODAY, path=str(env.project / "src" / "api" / "x.py"))
     assert recall.search(["api"], env.project, TODAY, path=str(env.project / "docs" / "a.md")) == []
     assert recall.search(["api"], env.project, TODAY)
+
+
+def test_glob_scope_rejects_path_outside_project(env):
+    _, project = layers(env)
+    put_card(project, id="api-rule", scope="src/api/**", subject="api.rule", triggers=["api"], body="API 层统一返回 JSON。")
+    assert recall.search(["api"], env.project, TODAY, path=str(env.tmp / "elsewhere" / "x.py")) == []
+
+
+def test_global_scope_accepted_for_path_outside_project(env):
+    personal, _ = layers(env)
+    put_card(personal)
+    hits = recall.search(["powershell"], env.project, TODAY, path=str(env.tmp / "elsewhere" / "x.py"))
+    assert [h.card.id for h in hits] == ["pitfall-ps-utf8"]
+
+
+def test_malformed_usage_entries_skipped(env):
+    personal, _ = layers(env)
+    put_card(personal)
+    store.write_log(store.personal_root(), recall.USAGE_LOG, [
+        {"id": "pitfall-ps-utf8", "ts": "2026-12-01T10:00:00"},
+        {"id": "x"},
+        {"id": "y", "ts": "not-a-date"},
+        {"id": "z", "ts": "2026-12-01T10:00:00+08:00"},
+    ])
+    assert recall.usage_counts(datetime(2000, 1, 1)) == {"pitfall-ps-utf8": 1}
+    assert [h.card.id for h in recall.search(["powershell"], env.project, TODAY)] == ["pitfall-ps-utf8"]
 
 
 def test_limit(env):

@@ -43,10 +43,10 @@ def _relative(path: str | None, layer: store.Layer) -> str | None:
         return None
 
 
-def _scope_ok(scope: str, rel_path: str | None) -> bool:
-    if scope in SPECIFICITY or rel_path is None:
+def _scope_ok(scope: str, path: str | None, rel_path: str | None) -> bool:
+    if scope in SPECIFICITY or path is None:
         return True
-    return fnmatch.fnmatch(rel_path, scope)
+    return rel_path is not None and fnmatch.fnmatch(rel_path, scope)
 
 
 def _score(card: C.Card, keywords: list[str]) -> int:
@@ -66,15 +66,24 @@ def _score(card: C.Card, keywords: list[str]) -> int:
     return score
 
 
-def _read_usage() -> list[dict]:
-    return store.read_log(store.personal_root(), USAGE_LOG)
+def _read_usage() -> list[tuple[str, datetime]]:
+    entries = []
+    for entry in store.read_log(store.personal_root(), USAGE_LOG):
+        try:
+            ts = datetime.fromisoformat(entry["ts"])
+            card_id = str(entry["id"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if ts.tzinfo is None:
+            entries.append((card_id, ts))
+    return entries
 
 
 def usage_counts(since: datetime) -> Counter:
     counts: Counter = Counter()
-    for entry in _read_usage():
-        if datetime.fromisoformat(entry["ts"]) >= since:
-            counts[entry["id"]] += 1
+    for card_id, ts in _read_usage():
+        if ts >= since:
+            counts[card_id] += 1
     return counts
 
 
@@ -82,30 +91,33 @@ def hit_ids_since(since: datetime) -> set[str]:
     return set(usage_counts(since))
 
 
-def _last_hits() -> dict[str, str]:
-    last: dict[str, str] = {}
-    for entry in _read_usage():
-        last[entry["id"]] = max(last.get(entry["id"], ""), entry["ts"])
+def _last_hits() -> dict[str, datetime]:
+    last: dict[str, datetime] = {}
+    for card_id, ts in _read_usage():
+        if card_id not in last or ts > last[card_id]:
+            last[card_id] = ts
     return last
 
 
 def search(keywords: list[str], cwd: Path, today: date, path: str | None = None, limit: int = DEFAULT_LIMIT) -> list[Hit]:
-    best: dict[str, tuple[tuple[int, int], Hit]] = {}
+    winners: dict[str, tuple[tuple[int, int], C.Card, store.Layer]] = {}
     for layer in store.layers(cwd):
         rel = _relative(path, layer)
         for card in store.list_cards(layer):
-            if not is_active(card, today) or not _scope_ok(str(card.meta["scope"]), rel):
+            scope = str(card.meta["scope"])
+            if not is_active(card, today) or not _scope_ok(scope, path, rel):
                 continue
-            score = _score(card, keywords)
-            if score <= 0:
-                continue
-            rank = (1 if layer.name == "project" else 0, _specificity(str(card.meta["scope"])))
+            rank = (1 if layer.name == "project" else 0, _specificity(scope))
             subject = card.meta["subject"]
-            if subject not in best or rank > best[subject][0]:
-                best[subject] = (rank, Hit(card, layer, score))
+            if subject not in winners or rank > winners[subject][0]:
+                winners[subject] = (rank, card, layer)
+    hits = []
+    for _, card, layer in winners.values():
+        score = _score(card, keywords)
+        if score > 0:
+            hits.append(Hit(card, layer, score))
     last = _last_hits()
-    hits = [hit for _, hit in best.values()]
-    hits.sort(key=lambda h: (h.score, _specificity(str(h.card.meta["scope"])), last.get(h.card.id, "")), reverse=True)
+    hits.sort(key=lambda h: (h.score, _specificity(str(h.card.meta["scope"])), last.get(h.card.id, datetime.min)), reverse=True)
     return hits[:limit]
 
 
