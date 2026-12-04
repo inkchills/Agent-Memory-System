@@ -1,6 +1,7 @@
 """State transitions for cards. All writes to cards/, candidates/ and archive/ go through here."""
 from __future__ import annotations
 
+import json
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -12,16 +13,31 @@ class LifecycleError(Exception):
     pass
 
 
-def _body_sha(card: C.Card) -> str:
+FINGERPRINT_FIELDS = ("type", "scope", "subject", "value", "path", "verify")
+
+
+def _content_sha(card: C.Card) -> str:
+    content = {field: card.meta.get(field) for field in FINGERPRINT_FIELDS}
+    content["body"] = card.body.strip()
+    return C.excerpt_sha(json.dumps(content, sort_keys=True, ensure_ascii=False, default=str))
+
+
+def _legacy_body_sha(card: C.Card) -> str:
+    """Fingerprint written by reject entries that predate content_sha."""
     return C.excerpt_sha(card.body.strip())
 
 
 def _was_rejected(layer: store.Layer, card: C.Card) -> bool:
-    sha = _body_sha(card)
-    return any(
-        e.get("action") == "reject" and e.get("subject") == card.meta["subject"] and e.get("body_sha") == sha
-        for e in store.read_log(layer.root, "audit.jsonl")
-    )
+    content_sha, body_sha = _content_sha(card), _legacy_body_sha(card)
+    for e in store.read_log(layer.root, "audit.jsonl"):
+        if e.get("action") != "reject" or e.get("subject") != card.meta["subject"]:
+            continue
+        if "content_sha" in e:
+            if e["content_sha"] == content_sha:
+                return True
+        elif e.get("body_sha") == body_sha:
+            return True
+    return False
 
 
 def _locate(card_id: str, cwd: Path, sub: str) -> tuple[store.Layer, C.Card]:
@@ -108,7 +124,7 @@ def publish(card_id: str, cwd: Path, today: date, auto: bool = False) -> gate.Ga
 
 def reject(card_id: str, reason: str, cwd: Path) -> None:
     layer, card = _locate(card_id, cwd, "candidates")
-    store.audit(layer, "reject", card_id, subject=card.meta["subject"], body_sha=_body_sha(card), reason=reason)
+    store.audit(layer, "reject", card_id, subject=card.meta["subject"], content_sha=_content_sha(card), reason=reason)
     store.remove_card(layer, card_id, "candidates")
     store.git_commit(layer, f"memctl: reject {card_id}")
 

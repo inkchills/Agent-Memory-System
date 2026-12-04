@@ -107,7 +107,8 @@ verify:
 事实卡的 `value` 必须是先实际运行 `verify.cmd` 得到的第一行输出。
 - `Test-Path` 的值是 `True`/`False`；`port` 的值是 `open`/`closed`。
 - 在 PowerShell 里用 `where.exe <名字>` 取值，但卡片里写 `where <名字>`。
-- 若 `publish --auto` 报 `verify output '…' does not equal value`，把报错里引号中的输出改作 value 后重新提交（先 `reject` 旧候选，再用新 id `candidate add`）。
+- 路径类 value 用单引号包住、反斜杠不要加倍（如 `'C:\Program Files\nodejs\node.exe'`）；不要用双引号，双引号里的 `\n` 等会被当成转义。
+- 若 `publish --auto` 报 `verify output '…' does not equal value`，把报错里引号中的输出改作 value 后重新提交（先 `reject` 旧候选，再用新 id `candidate add`；只改 value、正文不变也可以）。报错里引号中的输出是 Python repr，里面的 `\\` 要还原成单个 `\` 再写入。
 
 ## 流程一：即时提炼（消息以 `[memory]` 开头）
 
@@ -124,7 +125,7 @@ verify:
 
 1. 运行 `audit`。先列出"自上次审核以来自动发布"的卡，问用户是否撤销（撤销 = `retire`）。
 2. 运行 `inbox list`，逐个读取记录，按流程一第 2–3 步产出候选卡；每条处理完运行 `inbox done <路径>`。
-3. 对每张候选卡展示：一句话摘要、证据摘录、冲突提示。用 AskQuestion 让用户选：发布 / 修改后发布 / 拒绝。有冲突时用 `supersede`，拒绝时用 `reject --reason`。"修改后发布" = `reject` 原候选（理由写"按用户修改重写"），再用新 id `candidate add` 改好的卡并发布。
+3. 对每张候选卡展示：一句话摘要、证据摘录、冲突提示。用 AskQuestion 让用户选：发布 / 修改后发布 / 拒绝。有冲突时用 `supersede`，拒绝时用 `reject --reason`。"修改后发布" = `reject` 原候选（理由写"按用户修改重写"），再用新 id `candidate add` 改好的卡并发布。正文不变也可以，只要改了 `type`/`scope`/`subject`/`value`/`path`/`verify` 之一；只改 `triggers`、`confidence` 等其他字段会被当作相同内容拒绝。
 4. 对"待复核""已到复核期"的卡，问用户：仍然正确（`renew`）/ 需要修改（写新卡后 `supersede`）/ 不再可靠（`demote`）/ 退役（`retire`）。
 5. 全部处理完后运行 `audit --mark-reviewed`。
 

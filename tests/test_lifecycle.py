@@ -90,6 +90,34 @@ def test_reject_blocks_identical_readd(env):
         lifecycle.add_candidate(card_text(), env.project, TODAY)
 
 
+FACT = dict(type="fact", subject="node.version", verify={"cmd": "node --version", "expect": "^v20\\."})
+
+
+def test_reject_allows_readd_with_changed_value(env):
+    lifecycle.add_candidate(card_text(id="fact-node", value="v20.1.0", body="Node 版本。", **FACT), env.project, TODAY)
+    lifecycle.reject("fact-node", "value 不对", env.project)
+    text = card_text(id="fact-node-v2", value="v20.19.5", body="Node 版本。", **FACT)
+    layer, _ = lifecycle.add_candidate(text, env.project, TODAY)
+    assert store.find_card(layer, "fact-node-v2", "candidates") is not None
+
+
+def test_reject_blocks_identical_content_with_new_id(env):
+    lifecycle.add_candidate(card_text(id="fact-node", value="v20.1.0", body="Node 版本。", **FACT), env.project, TODAY)
+    lifecycle.reject("fact-node", "不需要", env.project)
+    assert "content_sha" in store.read_log(personal(env).root, "audit.jsonl")[-1]
+    with pytest.raises(lifecycle.LifecycleError, match="rejected before"):
+        lifecycle.add_candidate(card_text(id="fact-node-v2", value="v20.1.0", body="Node 版本。", **FACT), env.project, TODAY)
+
+
+def test_legacy_body_sha_rejection_still_blocks(env):
+    from memlib import cards as C
+
+    sha = C.excerpt_sha(card_text().split("---\n", 2)[2].strip())
+    store.audit(personal(env), "reject", "old-id", subject="powershell.output-encoding", body_sha=sha, reason="旧记录")
+    with pytest.raises(lifecycle.LifecycleError, match="rejected before"):
+        lifecycle.add_candidate(card_text(id="pitfall-ps-utf8-v2", confidence="low"), env.project, TODAY)
+
+
 def test_retire(env):
     put_card(personal(env))
     lifecycle.retire("pitfall-ps-utf8", env.project)
