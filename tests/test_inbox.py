@@ -53,6 +53,23 @@ def test_prune_drops_entries_with_bad_ts(env):
     assert [e["transcript"] for e in inbox.entries()] == ["new"]
 
 
+def test_prune_treats_aware_ts_as_malformed(env):
+    store.write_log(store.personal_root(), inbox.INBOX, [
+        {"ts": "2026-12-01T00:00:00+08:00", "transcript": "aware"},
+        {"ts": "2026-12-01T00:00:00", "transcript": "new"},
+    ])
+    assert inbox.prune(date(2026, 12, 4)) == 1
+    assert [e["transcript"] for e in inbox.entries()] == ["new"]
+    assert [(e["transcript"], e["reason"]) for e in _inbox_audit()] == [("aware", "malformed")]
+
+
+def test_prune_hook_state_drops_aware_ts(env):
+    inbox.save_hook_state({"aware": {"last_line": 1, "ts": "2026-12-03T00:00:00Z"},
+                           "fresh": {"last_line": 1, "ts": "2026-12-03T00:00:00"}})
+    assert inbox.prune_hook_state(date(2026, 12, 4)) == 1
+    assert list(inbox.load_hook_state()) == ["fresh"]
+
+
 def test_done_on_empty_inbox_does_not_create_file(env):
     assert not inbox.done("x")
     assert not (store.personal_root() / inbox.INBOX).exists()

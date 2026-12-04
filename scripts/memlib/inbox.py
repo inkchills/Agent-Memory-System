@@ -49,9 +49,10 @@ def done(transcript: str, reason: str = "done") -> bool:
 
 def _timestamp(entry: dict) -> datetime | None:
     try:
-        return datetime.fromisoformat(entry["ts"])
+        ts = datetime.fromisoformat(entry["ts"])
     except (KeyError, TypeError, ValueError):
         return None
+    return ts if ts.tzinfo is None else None
 
 
 def _cutoff(today: date) -> datetime:

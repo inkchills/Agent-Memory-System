@@ -1,5 +1,6 @@
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -140,6 +141,12 @@ def test_init_layer_with_git_ignores_logs_and_state(env, monkeypatch):
     ignored = (root / ".gitignore").read_text(encoding="utf-8").split()
     assert ignored == ["usage.jsonl", "inbox.jsonl", "hook-state.json", "hook-state.json.tmp",
                        "hook-state.json.*.tmp", "hook-errors.jsonl", "events.jsonl", "eval-baseline.json"]
+
+
+def test_eval_corpus_gitignore_covers_store_ignores():
+    path = Path(__file__).resolve().parent / "eval" / "personal" / ".gitignore"
+    lines = path.read_text(encoding="utf-8").splitlines()
+    assert [name for name in store.GIT_IGNORED if name not in lines] == []
 
 
 def test_init_layer_appends_missing_ignores_to_existing_gitignore(env, monkeypatch):
