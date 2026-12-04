@@ -9,6 +9,7 @@ from . import cards as C
 from . import clock, recall, store
 
 HOT_BUDGET = 300
+INJECT_TARGET = 450
 HOT_WINDOW_DAYS = 30
 HOT_HEADER = "常用记忆："
 USAGE_NOTE = (
@@ -64,13 +65,18 @@ def pinned_tokens(cwd: Path, today: date) -> int:
 
 
 def render(cwd: Path, today: date) -> str:
-    parts = [USAGE_NOTE.format(memctl=memctl_path())]
-    lines = build(cwd, today)
+    note = USAGE_NOTE.format(memctl=memctl_path())
+    pending = sum(len(store.list_cards(layer, "candidates")) for layer in store.layers(cwd))
+    reminder = f"（有 {pending} 张候选记忆待确认，用户空闲时可提醒运行 /memory-system review）" if pending else ""
+    # estimate_tokens is subadditive, and build() charges each line its "\n- " separator, so the
+    # pieces' estimates bound the whole text's.
+    others = estimate_tokens(note) + estimate_tokens("\n" + HOT_HEADER) + (estimate_tokens("\n" + reminder) if reminder else 0)
+    lines = build(cwd, today, budget=max(0, min(HOT_BUDGET, INJECT_TARGET - others)))
+    parts = [note]
     if lines:
         parts.append(HOT_HEADER + "\n" + "\n".join(f"- {line}" for line in lines))
-    pending = sum(len(store.list_cards(layer, "candidates")) for layer in store.layers(cwd))
-    if pending:
-        parts.append(f"（有 {pending} 张候选记忆待确认，用户空闲时可提醒运行 /memory-system review）")
+    if reminder:
+        parts.append(reminder)
     return "\n".join(parts)
 
 

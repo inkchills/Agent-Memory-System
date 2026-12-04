@@ -8,7 +8,7 @@ import pytest
 
 from factory import put_card
 from memlib import cards as C
-from memlib import cli, evaluate, events, recall, store
+from memlib import cli, evaluate, events, hot, recall, store
 
 EVAL = Path(__file__).resolve().parent / "eval"
 TODAY = date(2026, 12, 4)
@@ -351,6 +351,7 @@ def test_tokens(env):
         {"ts": "2026-11-23T14:00:00", "kind": "recall", "hits": True, "tokens": 10},
     ])
     result = evaluate.tokens(NOW)
+    assert result["target"] == hot.INJECT_TARGET
     assert result["inject_samples"] == 3 and result["recall_samples"] == 4
     assert result["inject_avg"] == pytest.approx(400)
     assert result["inject_max"] == 500

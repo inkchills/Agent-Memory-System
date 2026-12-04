@@ -29,6 +29,19 @@ def test_build_respects_budget(env):
     assert sum(hot.estimate_tokens(line) + 1 for line in lines) <= hot.HOT_BUDGET
 
 
+def test_render_stays_within_inject_target(env):
+    personal = store.get_layer("personal", env.project)
+    project = store.get_layer("project", env.project)
+    for i in range(40):
+        put_card(personal, id=f"hot-pin-{i:02d}", subject=f"s{i}", pinned=True, body="长" * 20 + "。")
+    for i in range(30):
+        put_card(personal, sub="candidates", id=f"cand-{i:02d}", subject=f"c{i}")
+        put_card(project, sub="candidates", id=f"pcand-{i:02d}", subject=f"pc{i}", scope="project")
+    text = hot.render(env.project, TODAY)
+    assert "60 张候选记忆" in text and hot.count_hot_lines(text) > 0
+    assert hot.estimate_tokens(text) <= hot.INJECT_TARGET == 450
+
+
 def test_render_mentions_memctl_and_candidates(env):
     personal = store.get_layer("personal", env.project)
     put_card(personal, sub="candidates")

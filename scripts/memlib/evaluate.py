@@ -7,12 +7,11 @@ from pathlib import Path
 
 import yaml
 
-from . import events, recall, store
+from . import events, hot, recall, store
 
 BASELINE = "eval-baseline.json"
 WINDOW_DAYS = 30
 WEEKS = 8
-INJECT_TARGET = 450
 BAD_ACTIONS = ("flag", "superseded", "retired", "demote")
 HIGHER_IS_BETTER = {"hit_at_1", "hit_at_k", "mrr", "inject_within_target"}
 LOWER_IS_BETTER = {"false_recall", "rate", "recall_zero_hit_rate", "recall_avg", "inject_avg"}
@@ -132,7 +131,7 @@ def corrections(now: datetime, weeks: int = WEEKS) -> dict:
             "repeated_subjects": sorted(s for s, n in subject_events.items() if n >= 2)}
 
 
-def tokens(now: datetime, window_days: int = WINDOW_DAYS, target: int = INJECT_TARGET) -> dict:
+def tokens(now: datetime, window_days: int = WINDOW_DAYS, target: int = hot.INJECT_TARGET) -> dict:
     window = [e for e in events.read(since=now - timedelta(days=window_days)) if events.timestamp(e) <= now]
     inject = [e["tokens"] for e in window if e["kind"] == "inject" and _is_number(e.get("tokens"))]
     recalls = [e for e in window if e["kind"] == "recall" and _is_number(e.get("tokens")) and _is_number(e.get("hits"))]
