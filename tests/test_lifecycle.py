@@ -122,3 +122,70 @@ def test_flag_review_and_mark_stale(env):
     assert store.find_card(personal(env), card.id, "cards").meta["needs_review"] is True
     lifecycle.mark_stale(personal(env), store.find_card(personal(env), card.id, "cards"), "gone")
     assert store.find_card(personal(env), card.id, "cards").meta["status"] == "stale"
+
+
+def project(env):
+    return store.get_layer("project", env.project)
+
+
+def test_flag_review_commits_once_per_layer(env, monkeypatch):
+    commits = []
+    monkeypatch.setattr(store, "git_commit", lambda layer, message: commits.append((layer.name, message)))
+    put_card(personal(env), id="card-a", subject="a")
+    put_card(personal(env), id="card-b", subject="b")
+    put_card(project(env), id="card-c", type="procedure", scope="project", subject="c")
+    assert lifecycle.flag_review(["card-c", "card-b", "card-a"], env.project, "test") == ["card-a", "card-b", "card-c"]
+    assert sorted(commits) == [("personal", "memctl: flag card-a, card-b"), ("project", "memctl: flag card-c")]
+
+
+def test_supersede_failure_restores_candidate(env):
+    lifecycle.add_candidate(card_text(), env.project, TODAY)
+    lifecycle.publish("pitfall-ps-utf8", env.project, TODAY)
+    lifecycle.add_candidate(card_text(id="pitfall-ps-utf8-v2", body="一。二。三。四。五。六。"), env.project, TODAY)
+    assert not lifecycle.supersede("pitfall-ps-utf8", "pitfall-ps-utf8-v2", env.project, TODAY).ok
+    assert store.find_card(personal(env), "pitfall-ps-utf8-v2", "candidates").meta["supersedes"] == []
+
+
+def test_add_candidate_rejects_id_in_other_layer(env):
+    put_card(project(env), id="proc-build", type="procedure", scope="project", subject="build.cmd")
+    with pytest.raises(lifecycle.LifecycleError, match="already exists"):
+        lifecycle.add_candidate(card_text(id="proc-build"), env.project, TODAY)
+
+
+def test_location_ignores_dead_path_in_disjoint_scope(env, tmp_path):
+    new_path = tmp_path / "b.cfg"
+    new_path.write_text("x", encoding="utf-8")
+    loc = dict(type="location", subject="config.app", kind="config", origin="user-directed")
+    put_card(project(env), id="loc-a", scope="src/a/**", path=str(tmp_path / "gone.cfg"), body="A 配置。", **loc)
+    text = card_text(id="loc-b", scope="src/b/**", path=str(new_path), body="B 配置。", **loc)
+    lifecycle.add_candidate(text, env.project, TODAY)
+    assert lifecycle.publish("loc-b", env.project, TODAY, auto=True).ok
+    assert store.find_card(project(env), "loc-a", "cards") is not None
+    assert store.find_card(project(env), "loc-b", "cards").meta["supersedes"] == []
+
+
+def test_publish_deduplicates_supersedes(env):
+    lifecycle.add_candidate(card_text(), env.project, TODAY)
+    lifecycle.publish("pitfall-ps-utf8", env.project, TODAY)
+    text = card_text(id="pitfall-ps-utf8-v2", body="改用 chcp 65001。", supersedes=["pitfall-ps-utf8", "pitfall-ps-utf8"])
+    lifecycle.add_candidate(text, env.project, TODAY)
+    assert lifecycle.publish("pitfall-ps-utf8-v2", env.project, TODAY).ok
+    assert store.find_card(personal(env), "pitfall-ps-utf8-v2", "cards").meta["supersedes"] == ["pitfall-ps-utf8"]
+    assert store.find_card(personal(env), "pitfall-ps-utf8", "archive").meta["superseded_by"] == "pitfall-ps-utf8-v2"
+
+
+def test_location_adopts_stale_card_with_live_path(env, tmp_path):
+    old_path, new_path = tmp_path / "old.env", tmp_path / "new.env"
+    old_path.write_text("x", encoding="utf-8")
+    new_path.write_text("x", encoding="utf-8")
+    loc = dict(type="location", subject="secret.openai", kind="secret", origin="user-directed")
+    put_card(personal(env), id="loc-old", status="stale", path=str(old_path), body="旧位置。", **loc)
+    lifecycle.add_candidate(card_text(id="loc-new", path=str(new_path), body="新位置。", **loc), env.project, TODAY)
+    assert lifecycle.publish("loc-new", env.project, TODAY, auto=True).ok
+    assert store.find_card(personal(env), "loc-old", "archive").meta["superseded_by"] == "loc-new"
+
+
+def test_demote_clears_needs_review(env):
+    put_card(personal(env), needs_review=True)
+    lifecycle.demote("pitfall-ps-utf8", env.project)
+    assert store.find_card(personal(env), "pitfall-ps-utf8", "cards").meta["needs_review"] is False

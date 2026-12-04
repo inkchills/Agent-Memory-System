@@ -45,7 +45,7 @@ def add_candidate(text: str, cwd: Path, today: date) -> tuple[store.Layer, C.Car
     if errors:
         raise LifecycleError("; ".join(errors))
     layer = store.get_layer(C.layer_for_scope(str(card.meta["scope"])), cwd)
-    if store.id_exists(layer, card.id):
+    if any(store.id_exists(other, card.id) for other in store.layers(cwd)):
         raise LifecycleError(f"id already exists: {card.id}")
     if _was_rejected(layer, card):
         raise LifecycleError(f"identical content for {card.meta['subject']} was rejected before")
@@ -62,6 +62,8 @@ def _adopt_dead_locations(layer: store.Layer, card: C.Card) -> None:
         if other.id == card.id or other.id in supersedes or other.meta.get("subject") != card.meta["subject"]:
             continue
         if other.meta.get("type") != "location" or other.meta.get("status") not in ("published", "stale"):
+            continue
+        if not gate.scope_overlaps(str(other.meta.get("scope")), str(card.meta["scope"])):
             continue
         path = other.meta.get("path")
         if other.meta.get("status") == "stale" or (path and not C.expand_path(path).exists()):
@@ -90,6 +92,7 @@ def publish(card_id: str, cwd: Path, today: date, auto: bool = False) -> gate.Ga
     if not result.ok:
         return result
     meta = card.meta
+    meta["supersedes"] = list(dict.fromkeys(meta.get("supersedes") or []))
     meta["status"] = "published"
     meta["publish_mode"] = "auto" if auto else "manual"
     meta["last_verified"] = today
@@ -114,12 +117,17 @@ def supersede(old_id: str, new_id: str, cwd: Path, today: date) -> gate.GateResu
     layer, card = _locate(new_id, cwd, "candidates")
     if store.find_card(layer, old_id, "cards") is None:
         raise LifecycleError(f"{old_id} is not a published card in the {layer.name} layer")
-    supersedes = list(card.meta.get("supersedes") or [])
+    original = card.meta.get("supersedes")
+    supersedes = list(original or [])
     if old_id not in supersedes:
         supersedes.append(old_id)
     card.meta["supersedes"] = supersedes
     store.write_card(layer, card, "candidates")
-    return publish(new_id, cwd, today)
+    result = publish(new_id, cwd, today)
+    if not result.ok:
+        card.meta["supersedes"] = original
+        store.write_card(layer, card, "candidates")
+    return result
 
 
 def retire(card_id: str, cwd: Path) -> None:
@@ -166,6 +174,7 @@ def demote(card_id: str, cwd: Path) -> str:
 
 def flag_review(card_ids, cwd: Path, reason: str) -> list[str]:
     flagged = []
+    touched: dict[Path, tuple[store.Layer, list[str]]] = {}
     for card_id in sorted(card_ids):
         try:
             layer, card = _locate(card_id, cwd, "cards")
@@ -177,6 +186,9 @@ def flag_review(card_ids, cwd: Path, reason: str) -> list[str]:
         store.write_card(layer, card, "cards")
         store.audit(layer, "flag", card_id, reason=reason)
         flagged.append(card_id)
+        touched.setdefault(layer.root, (layer, []))[1].append(card_id)
+    for layer, ids in touched.values():
+        store.git_commit(layer, f"memctl: flag {', '.join(ids)}")
     return flagged
 
 
