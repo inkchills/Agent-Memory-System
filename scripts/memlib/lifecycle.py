@@ -6,7 +6,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 from . import cards as C
-from . import gate, hot, store
+from . import gate, hot, safety, store
 
 
 class LifecycleError(Exception):
@@ -60,6 +60,11 @@ def add_candidate(text: str, cwd: Path, today: date) -> tuple[store.Layer, C.Car
     errors = C.validate_schema(card)
     if errors:
         raise LifecycleError("; ".join(errors))
+    secrets = safety.scan_secrets(C.dump(card))
+    if secrets:
+        raise LifecycleError("possible secret value in card: " + ", ".join(secrets))
+    if card.meta["type"] == "location" and card.meta["kind"] == "secret" and card.meta["scope"] != "global":
+        raise LifecycleError("secret locations may only live in the personal layer")
     layer = store.get_layer(C.layer_for_scope(str(card.meta["scope"])), cwd)
     if any(store.id_exists(other, card.id) for other in store.layers(cwd)):
         raise LifecycleError(f"id already exists: {card.id}")
@@ -194,7 +199,7 @@ def flag_review(card_ids, cwd: Path, reason: str) -> list[str]:
     for card_id in sorted(card_ids):
         try:
             layer, card = _locate(card_id, cwd, "cards")
-        except LifecycleError:
+        except (LifecycleError, store.StoreError):
             continue
         if card.meta.get("needs_review"):
             continue

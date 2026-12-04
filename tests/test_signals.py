@@ -38,6 +38,14 @@ def test_path_without_direction_word_is_not_directed(tmp_path):
     assert "directed" not in found.hits
 
 
+@pytest.mark.parametrize(
+    "text",
+    ["文档在 https://example.com/docs 里看", "接口在 http://example.com/api/v1 上", "放在 HTTPS://Example.com/x"],
+)
+def test_url_is_not_directed(tmp_path, text):
+    assert "directed" not in detect(tmp_path, [("user", text)]).hits
+
+
 def test_read_turns_skips_noise_lines(tmp_path):
     path = tmp_path / "t.jsonl"
     lines = [

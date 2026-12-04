@@ -135,6 +135,27 @@ def test_session_start_injects_even_if_prune_fails(env, monkeypatch):
     assert "memctl.py" in out["additional_context"]
 
 
+def test_session_start_falls_back_to_usage_note(env, monkeypatch):
+    from memlib import hot
+
+    def boom(cwd, today):
+        raise RuntimeError("render broke")
+
+    monkeypatch.setattr(hot, "render", boom)
+    out = load_hook("session_start_hook").handle({"workspace_roots": [str(env.project)]})
+    assert out == {"additional_context": hot.USAGE_NOTE.format(memctl=hot.memctl_path())}
+    assert "render broke" in (env.personal / "hook-errors.jsonl").read_text(encoding="utf-8")
+
+
+def test_session_start_skips_pinned_location_without_path(env):
+    personal = store.get_layer("personal", env.project)
+    put_card(personal, pinned=True)
+    put_card(personal, id="loc-nopath", type="location", subject="logs.dir", kind="log",
+             origin="user-directed", pinned=True, body="日志目录。")
+    out = load_hook("session_start_hook").handle({"workspace_roots": [str(env.project)]})
+    assert "[pitfall]" in out["additional_context"]
+
+
 def test_correction_ignores_cards_recalled_before_conversation(env):
     personal = store.get_layer("personal", env.project)
     card = put_card(personal)

@@ -14,6 +14,7 @@ from . import cards as C
 from . import clock
 
 SUBDIRS = ("cards", "candidates", "archive")
+GIT_IGNORED = ("usage.jsonl", "inbox.jsonl", "hook-state.json", "hook-state.json.tmp", "hook-errors.jsonl")
 
 
 class StoreError(Exception):
@@ -64,6 +65,9 @@ def get_layer(name: str, cwd: Path | None = None) -> Layer:
 def init_layer(root: Path, git: bool) -> None:
     for sub in SUBDIRS:
         (root / sub).mkdir(parents=True, exist_ok=True)
+    ignore = root / ".gitignore"
+    if git and not ignore.exists():
+        ignore.write_text("".join(f"{name}\n" for name in GIT_IGNORED), encoding="utf-8")
     if git and not (root / ".git").exists():
         try:
             subprocess.run(["git", "init", "-q", str(root)], check=False)
@@ -78,33 +82,45 @@ def list_cards(layer: Layer, sub: str = "cards", errors: list[str] | None = None
     result = []
     for path in sorted(directory.glob("*.md")):
         try:
-            result.append(C.load(path))
+            card = C.load(path)
         except (C.CardError, yaml.YAMLError, UnicodeDecodeError) as exc:
             if errors is not None:
                 errors.append(f"{path.name}: {exc}")
+            continue
+        problems = C.validate_schema(card)
+        if problems:
+            if errors is not None:
+                errors.append(f"{path.name}: {problems[0]}")
+            continue
+        result.append(card)
     return result
 
 
+def _card_path(layer: Layer, sub: str, card_id: str) -> Path:
+    if not isinstance(card_id, str) or not C.ID_RE.fullmatch(card_id):
+        raise StoreError(f"invalid card id: {card_id!r}")
+    return layer.dir(sub) / f"{card_id}.md"
+
+
 def find_card(layer: Layer, card_id: str, sub: str) -> C.Card | None:
-    path = layer.dir(sub) / f"{card_id}.md"
+    path = _card_path(layer, sub, card_id)
     return C.load(path) if path.exists() else None
 
 
 def write_card(layer: Layer, card: C.Card, sub: str) -> Path:
-    directory = layer.dir(sub)
-    directory.mkdir(parents=True, exist_ok=True)
-    path = directory / f"{card.id}.md"
+    path = _card_path(layer, sub, card.id)
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(C.dump(card), encoding="utf-8")
     card.path = path
     return path
 
 
 def remove_card(layer: Layer, card_id: str, sub: str) -> None:
-    (layer.dir(sub) / f"{card_id}.md").unlink(missing_ok=True)
+    _card_path(layer, sub, card_id).unlink(missing_ok=True)
 
 
 def id_exists(layer: Layer, card_id: str) -> bool:
-    return any((layer.dir(sub) / f"{card_id}.md").exists() for sub in SUBDIRS)
+    return any(_card_path(layer, sub, card_id).exists() for sub in SUBDIRS)
 
 
 def append_log(root: Path, name: str, entry: dict) -> None:
@@ -122,9 +138,11 @@ def read_log(root: Path, name: str) -> list[dict]:
     for line in path.read_text(encoding="utf-8").splitlines():
         if line.strip():
             try:
-                entries.append(json.loads(line))
+                entry = json.loads(line)
             except json.JSONDecodeError:
                 continue
+            if isinstance(entry, dict):
+                entries.append(entry)
     return entries
 
 

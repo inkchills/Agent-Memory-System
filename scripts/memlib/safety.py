@@ -116,6 +116,14 @@ def _resolve_executable(name: str) -> str | None:
     return None
 
 
+def _under_windows_dir(executable: str) -> bool:
+    target = Path(str(Path(executable).resolve()).lower())
+    for value in {os.environ.get("SystemRoot"), os.environ.get("WINDIR")}:
+        if value and target.is_relative_to(Path(str(Path(value).resolve()).lower())):
+            return True
+    return False
+
+
 def _kill_tree(proc: subprocess.Popen) -> None:
     if WINDOWS:
         subprocess.run([str(SYSTEM32 / "taskkill.exe"), "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
@@ -134,6 +142,8 @@ def run_verify(cmd: str, timeout: float = TIMEOUT_SECONDS) -> str:
     executable = _resolve_executable(argv[0])
     if not executable:
         raise VerifyUnavailable(f"command not found: {argv[0]}")
+    if Path(executable).name.lower() != "where.exe" and _under_windows_dir(executable):
+        raise VerifyRejected(f"verify may not run programs from the Windows directory: {executable}")
     full = [executable, *argv[1:]]
     if executable.lower().endswith((".cmd", ".bat")):
         full = [str(SYSTEM32 / "cmd.exe"), "/c", *full]

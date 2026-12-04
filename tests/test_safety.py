@@ -136,6 +136,30 @@ def test_run_verify_no_retry_on_nonzero_exit(monkeypatch):
     assert len(spawns) == 1
 
 
+def _fake_windows_dir(tmp_path, monkeypatch):
+    windows = tmp_path / "FakeWin"
+    (windows / "System32").mkdir(parents=True)
+    monkeypatch.setenv("SystemRoot", str(windows).upper())
+    monkeypatch.setenv("WINDIR", str(windows).upper())
+    monkeypatch.setattr(safety, "_resolve_executable", lambda name: str(windows / "System32" / f"{name}.exe"))
+    return windows
+
+
+def test_run_verify_rejects_tools_under_windows_dir(tmp_path, monkeypatch):
+    _fake_windows_dir(tmp_path, monkeypatch)
+    spawns = _fake_popen(monkeypatch, [(0, "x 1.0")])
+    with pytest.raises(safety.VerifyRejected, match="Windows directory"):
+        safety.run_verify("zzsystool --version")
+    assert spawns == []
+
+
+def test_run_verify_allows_where_under_windows_dir(tmp_path, monkeypatch):
+    windows = _fake_windows_dir(tmp_path, monkeypatch)
+    spawns = _fake_popen(monkeypatch, [(0, "C:\\Python\\python.exe\n")])
+    assert safety.run_verify("where python") == "C:\\Python\\python.exe"
+    assert spawns == [[str(windows / "System32" / "where.exe"), "python"]]
+
+
 def test_run_verify_test_path_expands_home_only():
     assert safety.run_verify("Test-Path ~/") == "True"
 

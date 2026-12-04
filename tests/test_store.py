@@ -2,7 +2,7 @@ import subprocess
 
 import pytest
 
-from factory import card_text
+from factory import card_text, put_card
 from memlib import cards as C
 from memlib import store
 
@@ -97,3 +97,55 @@ def test_logs_append_read_write(env):
     assert entries[-1]["note"] == "中文" and "ts" in entries[-1]
     store.write_log(env.personal, "audit.jsonl", [])
     assert store.read_log(env.personal, "audit.jsonl") == []
+
+
+def test_read_log_keeps_only_objects(env):
+    lines = ["[1, 2]", '"text"', "5", "null", '{"action": "x"}']
+    (env.personal / "audit.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    assert store.read_log(env.personal, "audit.jsonl") == [{"action": "x"}]
+
+
+BAD_IDS = ["../x", "C:/x", "a/b", "abc\n"]
+
+
+@pytest.mark.parametrize("bad", BAD_IDS)
+def test_store_rejects_invalid_ids(env, bad):
+    layer = store.get_layer("personal", env.project)
+    with pytest.raises(store.StoreError, match="invalid card id"):
+        store.find_card(layer, bad, "cards")
+    with pytest.raises(store.StoreError, match="invalid card id"):
+        store.remove_card(layer, bad, "cards")
+    with pytest.raises(store.StoreError, match="invalid card id"):
+        store.id_exists(layer, bad)
+    with pytest.raises(store.StoreError, match="invalid card id"):
+        store.write_card(layer, C.Card(meta={"id": bad}, body="x"), "cards")
+
+
+def test_list_cards_skips_schema_invalid_cards(env):
+    layer = store.get_layer("personal", env.project)
+    put_card(layer)
+    broken = put_card(layer, id="pitfall-broken", subject="broken")
+    del broken.meta["scope"]
+    store.write_card(layer, broken, "cards")
+    errors = []
+    assert [c.id for c in store.list_cards(layer, errors=errors)] == ["pitfall-ps-utf8"]
+    assert errors == ["pitfall-broken.md: missing field: scope"]
+
+
+def test_init_layer_with_git_ignores_logs_and_state(env, monkeypatch):
+    monkeypatch.setattr(store.subprocess, "run", _fake_run())
+    root = env.tmp / "fresh"
+    store.init_layer(root, git=True)
+    ignored = (root / ".gitignore").read_text(encoding="utf-8").split()
+    assert ignored == ["usage.jsonl", "inbox.jsonl", "hook-state.json", "hook-state.json.tmp", "hook-errors.jsonl"]
+
+
+def test_init_layer_keeps_existing_gitignore(env, monkeypatch):
+    monkeypatch.setattr(store.subprocess, "run", _fake_run())
+    root = env.tmp / "fresh"
+    root.mkdir()
+    (root / ".gitignore").write_text("custom\n", encoding="utf-8")
+    store.init_layer(root, git=True)
+    assert (root / ".gitignore").read_text(encoding="utf-8") == "custom\n"
+    store.init_layer(env.tmp / "plain", git=False)
+    assert not (env.tmp / "plain" / ".gitignore").exists()

@@ -213,6 +213,44 @@ def test_location_adopts_stale_card_with_live_path(env, tmp_path):
     assert store.find_card(personal(env), "loc-old", "archive").meta["superseded_by"] == "loc-new"
 
 
+def test_publish_refuses_traversal_supersedes(env):
+    victim = env.personal.parent / "victim.md"
+    victim.write_text(card_text(id="victim-card", subject="victim"), encoding="utf-8")
+    put_card(personal(env), sub="candidates", supersedes=["../../victim"])
+    result = lifecycle.publish("pitfall-ps-utf8", env.project, TODAY)
+    assert not result.ok and "invalid supersedes id: '../../victim'" in result.errors
+    assert victim.exists()
+    assert store.find_card(personal(env), "pitfall-ps-utf8", "candidates") is not None
+
+
+def test_add_candidate_refuses_traversal_supersedes(env):
+    with pytest.raises(lifecycle.LifecycleError, match="invalid supersedes id"):
+        lifecycle.add_candidate(card_text(supersedes=["../../victim"]), env.project, TODAY)
+
+
+def test_add_candidate_refuses_secret_value(env):
+    text = card_text(body="密钥是 sk-abcdefghijklmnopqrstuvwx，别外传。")
+    with pytest.raises(lifecycle.LifecycleError, match="possible secret value in card"):
+        lifecycle.add_candidate(text, env.project, TODAY)
+    assert list(personal(env).dir("candidates").glob("*.md")) == []
+
+
+def test_add_candidate_refuses_secret_location_outside_personal(env, tmp_path):
+    loc = dict(id="loc-key", type="location", subject="secret.key", path=str(tmp_path / "k.env"),
+               kind="secret", origin="user-directed", body="密钥文件。")
+    for scope in ("project", "src/api/**"):
+        with pytest.raises(lifecycle.LifecycleError, match="secret locations may only live in the personal layer"):
+            lifecycle.add_candidate(card_text(scope=scope, **loc), env.project, TODAY)
+    assert list(project(env).dir("candidates").glob("*.md")) == []
+    layer, _ = lifecycle.add_candidate(card_text(scope="global", **loc), env.project, TODAY)
+    assert layer.name == "personal"
+
+
+def test_flag_review_skips_invalid_ids(env):
+    put_card(personal(env))
+    assert lifecycle.flag_review(["../x", "pitfall-ps-utf8"], env.project, "test") == ["pitfall-ps-utf8"]
+
+
 def test_demote_clears_needs_review(env):
     put_card(personal(env), needs_review=True)
     lifecycle.demote("pitfall-ps-utf8", env.project)

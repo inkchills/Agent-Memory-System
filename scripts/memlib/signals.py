@@ -8,7 +8,7 @@ from pathlib import Path
 
 REMEMBER_RE = re.compile(r"记住|记一下|以后都|以后(请|要|别)|别再|下次|(?i:\bremember\b|\bfrom now on\b)")
 CORRECTION_RE = re.compile(r"不对|不是这样|错了|搞错|不是这个|(?i:\bthat'?s wrong\b|\bnot what i\b)")
-PATH_RE = re.compile(r"(?:[A-Za-z]:[\\/]|\.{1,2}[\\/]|~[\\/]|\\\\|/(?:etc|home|usr|opt|var|Users)/)\S+")
+PATH_RE = re.compile(r"(?:(?<![A-Za-z0-9])[A-Za-z]:[\\/]|\.{1,2}[\\/]|~[\\/]|\\\\|/(?:etc|home|usr|opt|var|Users)/)\S+")
 DIRECT_RE = re.compile(r"找|在|放|存|路径|位置|目录|(?i:\bwhere\b|\bpath\b|\blocated\b)")
 ASK_LOCATION_RE = re.compile(r"在哪|哪个(路径|目录|文件夹|位置)|路径是什么|(?i:where (is|are|can i find|do you keep))")
 QUERY_RE = re.compile(r"<user_query>\s*(.*?)\s*</user_query>", re.S)

@@ -5,6 +5,8 @@ import argparse
 import sys
 from pathlib import Path
 
+import yaml
+
 from . import audit, clock, gate, hot, inbox, lifecycle, recall, store
 from . import cards as C
 
@@ -195,6 +197,6 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return args.func(args, Path.cwd(), clock.today())
-    except (lifecycle.LifecycleError, store.StoreError, C.CardError, OSError) as exc:
+    except (lifecycle.LifecycleError, store.StoreError, C.CardError, OSError, yaml.YAMLError, UnicodeDecodeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

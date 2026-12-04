@@ -1,5 +1,5 @@
-from factory import card_text
-from memlib import cli
+from factory import card_text, put_card
+from memlib import cli, store
 
 
 def run(capsys, *argv):
@@ -45,6 +45,40 @@ def test_publish_failure_exit_code(env, capsys):
 
 def test_unknown_candidate(env, capsys):
     code, _, err = run(capsys, "publish", "nope-card")
+    assert code == 1 and err.startswith("error:")
+
+
+def test_retire_rejects_traversal_id(env, capsys):
+    victim = env.personal.parent / "victim.md"
+    victim.write_text(card_text(id="victim-card", subject="victim"), encoding="utf-8")
+    code, _, err = run(capsys, "retire", "../../victim")
+    assert code == 1 and err.startswith("error:") and "invalid card id" in err
+    assert victim.exists()
+
+
+def test_card_missing_scope_does_not_break_recall(env, capsys):
+    layer = store.get_layer("personal", env.project)
+    put_card(layer)
+    broken = put_card(layer, id="pitfall-broken", subject="powershell.broken")
+    del broken.meta["scope"]
+    store.write_card(layer, broken, "cards")
+    code, out, _ = run(capsys, "recall", "powershell")
+    assert code == 0 and "UTF8" in out
+    code, out, _ = run(capsys, "lint")
+    assert code == 1 and "pitfall-broken.md: missing field: scope" in out
+
+
+def test_candidate_add_reports_undecodable_file(env, capsys):
+    source = env.tmp / "utf16.md"
+    source.write_text(card_text(), encoding="utf-16")
+    code, _, err = run(capsys, "candidate", "add", str(source))
+    assert code == 1 and err.startswith("error:")
+
+
+def test_candidate_add_reports_malformed_yaml(env, capsys):
+    source = env.tmp / "bad.md"
+    source.write_text("---\nid: [unclosed\n---\n正文。\n", encoding="utf-8")
+    code, _, err = run(capsys, "candidate", "add", str(source))
     assert code == 1 and err.startswith("error:")
 
 

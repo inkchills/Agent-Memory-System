@@ -58,6 +58,17 @@ def test_validate_schema_errors(override, message):
     assert any(message in error for error in C.validate_schema(card))
 
 
+@pytest.mark.parametrize("bad", ["../x", "C:/x", "a/b", "abc\n"])
+def test_validate_schema_rejects_unsafe_ids(bad):
+    card = C.parse(card_text())
+    C.apply_defaults(card.meta, TODAY)
+    card.meta["id"] = bad
+    assert any(error.startswith("invalid id") for error in C.validate_schema(card))
+    card.meta["id"] = "pitfall-ps-utf8"
+    card.meta["supersedes"] = ["pitfall-old", bad]
+    assert C.validate_schema(card) == [f"invalid supersedes id: {bad!r}"]
+
+
 def test_sentence_helpers():
     body = "先设 UTF8。再运行 node v20.19.5 的脚本。Done. 最后检查！"
     assert C.sentence_count(body) == 4

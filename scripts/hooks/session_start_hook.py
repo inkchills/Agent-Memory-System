@@ -21,7 +21,11 @@ def handle(payload: dict) -> dict:
             upkeep(today)
         except Exception:  # upkeep failures must not cost the session its hot set
             _log_error("sessionStart")
-    return {"additional_context": hot.render(cwd, today)}
+    try:
+        return {"additional_context": hot.render(cwd, today)}
+    except Exception:  # a broken card must not cost the session its usage note
+        _log_error("sessionStart")
+        return {"additional_context": hot.USAGE_NOTE.format(memctl=hot.memctl_path())}
 
 
 def _log_error(hook: str) -> None:

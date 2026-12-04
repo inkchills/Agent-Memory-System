@@ -95,8 +95,13 @@ def validate_schema(card: Card) -> list[str]:
     errors = [f"missing field: {key}" for key in REQUIRED if meta.get(key) in (None, "", [])]
     if errors:
         return errors
-    if not ID_RE.match(str(meta["id"])):
+    if not ID_RE.fullmatch(str(meta["id"])):
         errors.append(f"invalid id: {meta['id']}")
+    supersedes = meta.get("supersedes") or []
+    if not isinstance(supersedes, list):
+        errors.append("supersedes must be a list of card ids")
+    else:
+        errors.extend(f"invalid supersedes id: {old!r}" for old in supersedes if not isinstance(old, str) or not ID_RE.fullmatch(old))
     if meta["type"] not in TYPES:
         errors.append(f"invalid type: {meta['type']}")
     if meta["status"] not in STATUSES:
