@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import sys
+from datetime import date
 from pathlib import Path
 
 import yaml
@@ -138,14 +140,28 @@ def cmd_lint(args, cwd, today):
     return 1 if problems else 0
 
 
-def cmd_eval(args, cwd, today):
-    saved_home = os.environ.get("MEMORY_HOME")
-    if args.memory_home:
-        os.environ["MEMORY_HOME"] = args.memory_home
+@contextlib.contextmanager
+def _env_overrides(**values):
+    saved = {name: os.environ.get(name) for name in values}
     try:
+        for name, value in values.items():
+            if value is not None:
+                os.environ[name] = value
+        yield
+    finally:
+        for name, value in saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
+def cmd_eval(args, cwd, today):
+    today_override = args.today.isoformat() if args.today else None
+    with _env_overrides(MEMORY_HOME=args.memory_home, MEMCTL_TODAY=today_override):
         project = Path(args.project) if args.project else cwd
         try:
-            result = evaluate.run(project, today, clock.now(), cases_path=args.cases)
+            result = evaluate.run(project, clock.today(), clock.now(), cases_path=args.cases)
         except ValueError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
@@ -156,11 +172,13 @@ def cmd_eval(args, cwd, today):
         if args.save_baseline:
             evaluate.save_baseline(result)
         return 0
-    finally:
-        if saved_home is None:
-            os.environ.pop("MEMORY_HOME", None)
-        else:
-            os.environ["MEMORY_HOME"] = saved_home
+
+
+def _iso_date(text: str) -> date:
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid date {text!r}; use YYYY-MM-DD") from None
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -223,6 +241,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--project")
     p.add_argument("--save-baseline", action="store_true")
     p.add_argument("--json", action="store_true")
+    p.add_argument("--today", type=_iso_date, help="pin today's date (YYYY-MM-DD) for this run only")
     p.set_defaults(func=cmd_eval)
     return parser
 

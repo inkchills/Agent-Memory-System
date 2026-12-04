@@ -160,7 +160,7 @@ verify:
 
 - `eval` 不带 `--cases` 时只读真实日志（`usage.jsonl`、`audit.jsonl`、`events.jsonl`）。
 - 修改卡片或 recall 逻辑后，运行 `python $M eval --cases <用例文件> --memory-home <样例库>`（样例库即个人层目录；项目层用 `--project <项目目录>`），与基线对比；结果满意后加 `--save-baseline` 存为新基线。
-- 本仓库自带的样例：`--cases tests\eval\cases.yaml --memory-home tests\eval\personal --project tests\eval\project`。样例卡片按 2026-12-04 编写，运行前先设 `$env:MEMCTL_TODAY = "2026-12-04"`，否则卡片会随真实日期逾期。
+- 本仓库自带的样例：`--cases tests\eval\cases.yaml --memory-home tests\eval\personal --project tests\eval\project`。样例卡片按 2026-12-04 编写，要加 `--today 2026-12-04`，否则卡片会随真实日期逾期。`--today` 只作用于这一次 `eval`；不要在 shell 里设 `MEMCTL_TODAY`，它会让之后真实的 renew、publish、audit 用错日期。
 
 ## 派发子 agent
 

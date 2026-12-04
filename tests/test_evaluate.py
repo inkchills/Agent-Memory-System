@@ -478,6 +478,27 @@ def test_cli_eval_against_corpus(env, tmp_path, capsys):
     assert code == 0 and data["retrieval"]["hit_at_k"] >= 0.85
 
 
+def test_cli_eval_today_applies_only_to_that_run(env, tmp_path, capsys, monkeypatch):
+    root = _copy_corpus(tmp_path / "corpus")
+    monkeypatch.setenv("MEMCTL_TODAY", "2028-01-01")
+    args = ["--cases", str(root / "cases.yaml"), "--memory-home", str(root / "personal"),
+            "--project", str(root / "project"), "--json"]
+    code, out, _ = _eval(capsys, *args)
+    assert code == 0 and json.loads(out)["retrieval"]["hit_at_k"] < 0.5
+    code, out, _ = _eval(capsys, *args, "--today", "2026-12-04")
+    assert code == 0 and json.loads(out)["retrieval"]["hit_at_k"] >= 0.85
+    assert os.environ["MEMCTL_TODAY"] == "2028-01-01"
+    monkeypatch.delenv("MEMCTL_TODAY")
+    assert _eval(capsys, *args, "--today", "2026-12-04")[0] == 0
+    assert "MEMCTL_TODAY" not in os.environ
+
+
+def test_cli_eval_rejects_bad_today(env, capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["eval", "--today", "yesterday"])
+    assert os.environ["MEMCTL_TODAY"] == "2026-12-04"
+
+
 def test_cli_eval_without_cases_uses_real_logs(env, capsys):
     events.record("inject", tokens=200, hot_lines=1)
     code, out, _ = _eval(capsys)
