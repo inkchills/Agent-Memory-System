@@ -94,6 +94,43 @@ def test_run_verify_missing_tool():
         safety.run_verify("definitely-not-a-tool-xyz --version")
 
 
+def _fake_popen(monkeypatch, results):
+    spawns = []
+
+    class FakePopen:
+        def __init__(self, args, **kwargs):
+            spawns.append(args)
+            self.pid = 0
+            self.returncode, self._stdout = results[len(spawns) - 1]
+
+        def communicate(self, timeout=None):
+            return self._stdout, ""
+
+    monkeypatch.setattr(safety.subprocess, "Popen", FakePopen)
+    return spawns
+
+
+def test_run_verify_retries_once_on_silent_success(monkeypatch):
+    spawns = _fake_popen(monkeypatch, [(0, ""), (0, "Python 3.11.9\n")])
+    assert safety.run_verify("python --version") == "Python 3.11.9"
+    assert len(spawns) == 2
+    assert spawns[0] == spawns[1]
+
+
+def test_run_verify_fails_after_two_silent_successes(monkeypatch):
+    spawns = _fake_popen(monkeypatch, [(0, ""), (0, "")])
+    with pytest.raises(safety.VerifyFailed, match="no output"):
+        safety.run_verify("python --version")
+    assert len(spawns) == 2
+
+
+def test_run_verify_no_retry_on_nonzero_exit(monkeypatch):
+    spawns = _fake_popen(monkeypatch, [(1, ""), (0, "Python 3.11.9")])
+    with pytest.raises(safety.VerifyFailed, match="exit 1"):
+        safety.run_verify("python --version")
+    assert len(spawns) == 1
+
+
 def test_run_verify_test_path_expands_home_only():
     assert safety.run_verify("Test-Path ~/") == "True"
 

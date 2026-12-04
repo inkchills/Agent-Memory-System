@@ -133,6 +133,16 @@ def run_verify(cmd: str, timeout: float = TIMEOUT_SECONDS) -> str:
     full = [executable, *argv[1:]]
     if executable.lower().endswith((".cmd", ".bat")):
         full = [str(SYSTEM32 / "cmd.exe"), "/c", *full]
+    returncode, output = _run_once(full, argv[0], timeout)
+    if not output and returncode == 0:
+        # Process spawns on Windows occasionally exit 0 with no captured output.
+        returncode, output = _run_once(full, argv[0], timeout)
+    if not output:
+        raise VerifyFailed(f"no output (exit {returncode})")
+    return output.splitlines()[0].strip()
+
+
+def _run_once(full: list[str], name: str, timeout: float) -> tuple[int, str]:
     try:
         proc = subprocess.Popen(
             full,
@@ -145,7 +155,7 @@ def run_verify(cmd: str, timeout: float = TIMEOUT_SECONDS) -> str:
             cwd=str(Path.home()),
         )
     except OSError as exc:
-        raise VerifyFailed(f"could not start {argv[0]}: {exc}") from exc
+        raise VerifyFailed(f"could not start {name}: {exc}") from exc
     try:
         stdout, stderr = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired as exc:
@@ -155,7 +165,4 @@ def run_verify(cmd: str, timeout: float = TIMEOUT_SECONDS) -> str:
         except subprocess.TimeoutExpired:
             pass
         raise VerifyFailed(f"timed out after {timeout}s") from exc
-    output = stdout.strip() or stderr.strip()
-    if not output:
-        raise VerifyFailed(f"no output (exit {proc.returncode})")
-    return output.splitlines()[0].strip()
+    return proc.returncode, stdout.strip() or stderr.strip()
