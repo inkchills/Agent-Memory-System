@@ -4,6 +4,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+import yaml
+
 from . import cards as C
 from . import safety, store
 
@@ -57,7 +59,13 @@ def _check_fact(meta: dict, errors: list[str]) -> None:
         return
     if output != str(meta["value"]):
         errors.append(f"verify output {output!r} does not equal value {meta['value']!r}")
-    elif not re.search(str(meta["verify"]["expect"]), output):
+        return
+    try:
+        matched = re.search(str(meta["verify"]["expect"]), output)
+    except re.error as exc:
+        errors.append(f"invalid verify expect regex: {exc}")
+        return
+    if not matched:
         errors.append(f"verify output {output!r} does not match expect {meta['verify']['expect']!r}")
 
 
@@ -82,15 +90,23 @@ def check(card: C.Card, layer: store.Layer, auto: bool = False) -> GateResult:
     if conflicts:
         errors.append("conflicts with published cards (declare supersedes): " + ", ".join(conflicts))
     for old in meta.get("supersedes") or []:
-        if store.find_card(layer, old, "cards") is None:
+        try:
+            found = store.find_card(layer, old, "cards")
+        except (C.CardError, yaml.YAMLError, UnicodeDecodeError):
+            errors.append(f"supersedes unreadable card: {old}")
+            continue
+        if found is None:
             errors.append(f"supersedes unknown card: {old}")
     if meta["type"] == "location":
         if meta["kind"] == "secret" and layer.name != "personal":
             errors.append("secret locations may only live in the personal layer")
         if not C.expand_path(meta["path"]).exists():
             errors.append(f"path does not exist: {meta['path']}")
-    if meta["type"] == "fact" and meta.get("verify"):
-        _check_fact(meta, errors)
+    if meta["type"] == "fact":
+        if meta.get("value") is not None and not isinstance(meta["value"], str):
+            errors.append("fact value must be a quoted string")
+        elif meta.get("verify"):
+            _check_fact(meta, errors)
     if auto:
         if meta["type"] not in AUTO_TYPES:
             errors.append(f"type {meta['type']} cannot be auto-published")

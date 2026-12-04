@@ -88,6 +88,43 @@ def test_fact_verify(env):
     assert any("need verify" in e for e in errors_of(card, layer, auto=True))
 
 
+def python_fact(**overrides):
+    fact = dict(id="fact-python", type="fact", subject="tool.python.version",
+                value=safety.run_verify("python --version"),
+                verify={"cmd": "python --version", "expect": "^Python 3"})
+    fact.update(overrides)
+    return fact
+
+
+def test_fact_invalid_expect_regex(env):
+    card, layer = make(env, **python_fact(verify={"cmd": "python --version", "expect": "^Python ("}))
+    assert any("invalid verify expect regex" in e for e in errors_of(card, layer, auto=True))
+
+
+def test_fact_expect_mismatch(env):
+    card, layer = make(env, **python_fact(verify={"cmd": "python --version", "expect": "^NoSuchPrefix"}))
+    assert any("does not match expect" in e for e in errors_of(card, layer, auto=True))
+
+
+def test_fact_disallowed_verify_cmd(env):
+    card, layer = make(env, **python_fact(verify={"cmd": "python -c print(1)", "expect": "."}))
+    assert any("verify failed" in e for e in errors_of(card, layer, auto=True))
+
+
+def test_fact_value_must_be_string(env):
+    card, layer = make(env, **python_fact(value=3.1))
+    assert "fact value must be a quoted string" in errors_of(card, layer, auto=True)
+
+
+def test_supersedes_unreadable_card(env):
+    layer = store.get_layer("personal", env.project)
+    cards_dir = layer.dir("cards")
+    cards_dir.mkdir(parents=True, exist_ok=True)
+    (cards_dir / "pitfall-old.md").write_text("garbage, no front matter", encoding="utf-8")
+    card, _ = make(env, supersedes=["pitfall-old"])
+    assert any("unreadable" in e for e in errors_of(card, layer))
+
+
 def test_procedure_missing_path_is_warning(env):
     card, layer = make(env, type="procedure", body="先运行 `C:\\nope\\missing.ps1` 再构建。")
     result = gate.check(card, layer)
