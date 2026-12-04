@@ -1,3 +1,6 @@
+import os
+import time
+
 import pytest
 
 from memlib import safety
@@ -12,6 +15,11 @@ from memlib import safety
         "token: abcd1234",
         "-----BEGIN RSA PRIVATE KEY-----",
         "x Zx8Kq2LmN4pR7sT1vW3yB6dF9hJ0kQ5u y",
+        "DB_PASSWORD=hunter22",
+        "GITHUB_TOKEN=abcd1234efgh",
+        "OPENAI_API_KEY=abcd1234efgh",
+        "client_secret: s3cr3tv4lue",
+        "aws_secret_access_key = wJalrXUtn",
     ],
 )
 def test_scan_flags_secret_shapes(text):
@@ -32,9 +40,14 @@ def test_scan_ignores_safe_text(text):
     assert safety.scan_secrets(text) == []
 
 
+def test_scan_deduplicates_hits():
+    hits = safety.scan_secrets("token: abcd1234 and again token: abcd1234")
+    assert len(hits) == len(set(hits))
+
+
 @pytest.mark.parametrize(
     "cmd",
-    ["node --version", "go version", "where python", "which git", "git config --get user.name", r"Test-Path C:\Windows", "port 8080"],
+    ["node --version", "node -v", "go version", "where python", "which git", "git config --get user.name", r"Test-Path C:\Windows", "port 8080"],
 )
 def test_allowlist_accepts(cmd):
     assert safety.parse_verify(cmd)
@@ -52,6 +65,12 @@ def test_allowlist_accepts(cmd):
         "node --version; calc",
         "port 99999",
         "Test-Path $(calc)",
+        r"Test-Path \\host\share\x",
+        "Test-Path //host/share/x",
+        r"Test-Path C:\%USERNAME%\x",
+        'Test-Path "C:\\x',
+        "port ²",
+        "format.com --version",
     ],
 )
 def test_allowlist_rejects(cmd):
@@ -73,3 +92,32 @@ def test_run_verify_test_path(tmp_path):
 def test_run_verify_missing_tool():
     with pytest.raises(safety.VerifyFailed):
         safety.run_verify("definitely-not-a-tool-xyz --version")
+
+
+def test_run_verify_test_path_expands_home_only():
+    assert safety.run_verify("Test-Path ~") == "True"
+
+
+def test_run_verify_ignores_cwd(tmp_path, monkeypatch):
+    (tmp_path / "zzfaketool.bat").write_text("@echo HIJACKED\r\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(safety.VerifyFailed):
+        safety.run_verify("zzfaketool --version")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="batch files are Windows-only")
+def test_run_verify_batch_on_path(tmp_path, monkeypatch):
+    (tmp_path / "zzechotool3a.bat").write_text("@echo zzechotool 1.2.3\r\n", encoding="utf-8")
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ.get("PATH", ""))
+    assert safety.run_verify("zzechotool3a --version") == "zzechotool 1.2.3"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="batch files are Windows-only")
+def test_run_verify_timeout_kills_tree(tmp_path, monkeypatch):
+    script = "@ping -n 6 127.0.0.1 >nul\r\n@echo late\r\n"
+    (tmp_path / "zzslowtool3a.bat").write_text(script, encoding="utf-8")
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ.get("PATH", ""))
+    started = time.monotonic()
+    with pytest.raises(safety.VerifyFailed, match="timed out"):
+        safety.run_verify("zzslowtool3a --version", timeout=1.0)
+    assert time.monotonic() - started < 4.0

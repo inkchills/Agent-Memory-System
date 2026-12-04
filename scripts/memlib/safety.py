@@ -2,14 +2,13 @@
 from __future__ import annotations
 
 import math
+import os
 import re
 import shlex
-import shutil
 import socket
 import subprocess
 from collections import Counter
-
-from . import cards as C
+from pathlib import Path
 
 SECRET_PATTERNS = (
     re.compile(r"sk-[A-Za-z0-9_-]{16,}"),
@@ -17,15 +16,18 @@ SECRET_PATTERNS = (
     re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}"),
     re.compile(r"xox[abprs]-[A-Za-z0-9-]{10,}"),
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
-    re.compile(r"(?i)\b(password|passwd|pwd|secret|token|api[_-]?key)\b\s*[:=]\s*['\"]?[^\s'\"`]{4,}"),
+    re.compile(r"(?i)(?<![A-Za-z])(password|passwd|pwd|secret|token|api[_-]?key|key)(?![A-Za-z])\s*[:=]\s*['\"]?[^\s'\"`]{4,}"),
 )
 TOKEN_RE = re.compile(r"[A-Za-z0-9+=_\-]{32,}")
 UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 FORBIDDEN = set("|&;<>`$\r\n")
 NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
-VERSION_ARGS = ("--version", "version")
+VERSION_ARGS = ("--version", "-v", "version")
 DENIED_TOOLS = {"format", "shutdown", "del", "erase", "rm", "rmdir", "rd", "diskpart", "reg", "sc", "taskkill", "cipher", "bcdedit"}
 TIMEOUT_SECONDS = 5.0
+WINDOWS = os.name == "nt"
+WINDOWS_EXTS = (".exe", ".cmd", ".bat")
+SYSTEM32 = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
 
 
 class VerifyRejected(Exception):
@@ -61,45 +63,94 @@ def scan_secrets(text: str) -> list[str]:
             continue
         if _looks_random(match.group(0)):
             hits.append(_mask(match.group(0)))
-    return hits
+    return list(dict.fromkeys(hits))
+
+
+def _safe_test_path(arg: str) -> bool:
+    return not (len(arg) >= 2 and arg[0] in "\\/" and arg[1] in "\\/") and "%" not in arg
 
 
 def parse_verify(cmd: str) -> list[str]:
     if any(ch in FORBIDDEN for ch in cmd):
         raise VerifyRejected("verify command may not contain shell operators")
-    argv = [part.strip("\"'") for part in shlex.split(cmd, posix=False)]
-    if len(argv) == 2 and argv[1] in VERSION_ARGS and NAME_RE.match(argv[0]) and argv[0].lower() not in DENIED_TOOLS:
+    try:
+        argv = [part.strip("\"'") for part in shlex.split(cmd, posix=False)]
+    except ValueError as exc:
+        raise VerifyRejected(f"verify command could not be parsed: {cmd}") from exc
+    if len(argv) == 2 and argv[1] in VERSION_ARGS and NAME_RE.match(argv[0]) and Path(argv[0]).stem.lower() not in DENIED_TOOLS:
         return argv
     if len(argv) == 2 and argv[0] in ("where", "which") and NAME_RE.match(argv[1]):
         return argv
     if len(argv) == 4 and argv[:3] == ["git", "config", "--get"] and NAME_RE.match(argv[3]):
         return argv
-    if len(argv) == 2 and argv[0] == "Test-Path":
+    if len(argv) == 2 and argv[0] == "Test-Path" and _safe_test_path(argv[1]):
         return argv
-    if len(argv) == 2 and argv[0] == "port" and argv[1].isdigit() and 0 < int(argv[1]) < 65536:
+    if len(argv) == 2 and argv[0] == "port" and argv[1].isascii() and argv[1].isdecimal() and 0 < int(argv[1]) < 65536:
         return argv
     raise VerifyRejected(f"verify command is not on the allowlist: {cmd}")
+
+
+def _resolve_executable(name: str) -> str | None:
+    """Search absolute PATH entries only; the current directory is never consulted."""
+    if WINDOWS:
+        names = [name] if Path(name).suffix.lower() in WINDOWS_EXTS else [name + ext for ext in WINDOWS_EXTS]
+    else:
+        names = [name]
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        entry = entry.strip('"')
+        if not entry or not os.path.isabs(entry):
+            continue
+        for candidate_name in names:
+            candidate = Path(entry) / candidate_name
+            if candidate.is_file() and (WINDOWS or os.access(candidate, os.X_OK)):
+                return str(candidate)
+    return None
+
+
+def _kill_tree(proc: subprocess.Popen) -> None:
+    if WINDOWS:
+        subprocess.run([str(SYSTEM32 / "taskkill.exe"), "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+    else:
+        proc.kill()
 
 
 def run_verify(cmd: str, timeout: float = TIMEOUT_SECONDS) -> str:
     argv = parse_verify(cmd)
     if argv[0] == "Test-Path":
-        return "True" if C.expand_path(argv[1]).exists() else "False"
+        return "True" if Path(os.path.expanduser(argv[1])).exists() else "False"
     if argv[0] == "port":
         with socket.socket() as sock:
             sock.settimeout(1.0)
             return "open" if sock.connect_ex(("127.0.0.1", int(argv[1]))) == 0 else "closed"
-    executable = shutil.which(argv[0])
+    executable = _resolve_executable(argv[0])
     if not executable:
         raise VerifyFailed(f"command not found: {argv[0]}")
     full = [executable, *argv[1:]]
     if executable.lower().endswith((".cmd", ".bat")):
-        full = ["cmd", "/c", *full]
+        full = [str(SYSTEM32 / "cmd.exe"), "/c", *full]
     try:
-        completed = subprocess.run(full, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+        proc = subprocess.Popen(
+            full,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            cwd=str(Path.home()),
+        )
+    except OSError as exc:
+        raise VerifyFailed(f"could not start {argv[0]}: {exc}") from exc
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired as exc:
+        _kill_tree(proc)
+        try:
+            proc.communicate(timeout=1)
+        except subprocess.TimeoutExpired:
+            pass
         raise VerifyFailed(f"timed out after {timeout}s") from exc
-    output = completed.stdout.strip() or completed.stderr.strip()
+    output = stdout.strip() or stderr.strip()
     if not output:
-        raise VerifyFailed(f"no output (exit {completed.returncode})")
+        raise VerifyFailed(f"no output (exit {proc.returncode})")
     return output.splitlines()[0].strip()
