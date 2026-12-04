@@ -269,6 +269,7 @@ value: "v20.19.5"
 | `audit [--mark-reviewed]` | 审计报告 + 处理确定性失效；`--mark-reviewed` 记录一次审核完成 |
 | `inbox list` / `inbox done <记录路径>` / `inbox prune` | 队列管理（入队由 hook 直接调用库函数） |
 | `lint` | 全量格式与一致性检查 |
+| `eval [--cases 文件] [--memory-home 目录] [--project 目录] [--save-baseline] [--json]` | 评估指标（见 §16） |
 
 所有修改类命令写 `audit.jsonl`；个人层的修改由 `memctl` 自动提交 git。
 
@@ -297,3 +298,48 @@ value: "v20.19.5"
 包含：两层仓库、`memctl` 全部命令、`stop` hook 信号判断与入队、常驻注入、skill 维护流程。
 
 暂缓：向量检索、跨机器同步、团队审批流、按使用效果自动调参。
+
+## 16. 评估层（2026-12-04 追加）
+
+目的：证明"agent 用了记忆后更好"，而不只是"代码按设计运行"。
+
+### 16.1 运行时事件
+
+个人层新增 `events.jsonl`（不进 git），每行一个事件：
+
+| `kind` | 写入方 | 字段 |
+|---|---|---|
+| `inject` | `sessionStart` hook | `tokens`（注入文本估算 token 数）、`hot_lines` |
+| `recall` | `memctl recall` | `keywords`、`hits`（命中条数，0 也记）、`tokens`（输出估算 token 数） |
+| `correction` | `stop` hook | `conversation`、`flagged`（被标 `needs_review` 的卡 id）、`subjects` |
+
+### 16.2 `memctl eval`
+
+| 指标 | 定义 |
+|---|---|
+| 检索命中率 | 用例文件中每条 `{task, keywords, expect, path?}`：hit@1、hit@k（k = recall 默认上限 8）、MRR；`expect: []` 的反例统计误召回率（返回了任何结果即误召回） |
+| 错误记忆率 | 窗口期（默认 30 天）内被 recall 命中过的卡中，命中之后又被标 `needs_review`、被替代、被退役或被降级的比例 |
+| 纠正趋势 | 最近 8 个 ISO 周每周 `correction` 事件数；在 ≥ 2 次纠正中出现的主题（重复错误） |
+| token 预算 | 窗口期内注入 token 的平均值、最大值、≤ 450 的比例；recall 输出 token 的平均值；实际使用中的零命中率 |
+
+- `memctl eval --cases <文件>` 计算检索命中率，可配合 `--memory-home`、`--project` 指向一套样例记忆库；不带 `--cases` 时只计算基于真实日志的三项。
+- `memctl eval --save-baseline` 把当前指标存为 `eval-baseline.json`；之后每次 `eval` 显示与基线的差值。
+- `--json` 输出机器可读结果。
+
+### 16.3 回归门槛
+
+`tests/eval/` 放一套固定的合成卡片（两层）和至少 20 条用例（含反例）。测试要求 hit@k ≥ 0.85、hit@1 ≥ 0.6、反例误召回率 ≤ 0.2；recall 的改动若让指标跌破门槛，测试失败。真实卡片攒够后再加第二套用例，由 `memctl eval --cases` 读取。
+
+## 17. 生命周期补充（2026-12-04 追加）
+
+- `inbox done` / `inbox prune` 每移除一条队列记录，向个人层 `audit.jsonl` 写一行（`action: inbox-done | inbox-prune`、`transcript`、`reason`）。
+- 卡片状态、所在目录与是否参与检索：
+
+| 状态 | 目录 | 参与 recall / 热门区 | 清理 |
+|---|---|---|---|
+| `candidate` | `candidates/` | 否 | 发布后移走；拒绝时删除并在审计日志留指纹 |
+| `published` | `cards/` | 是（逾期 30 天或置信度 low 时否） | 无 |
+| `stale` | `cards/` | 否 | 等审核时续期、替代或退役 |
+| `superseded` / `retired` | `archive/` | 否 | 永久保留 |
+
+- 原始聊天记录由 Cursor 管理，memctl 不删除；证据摘录和 hash 在发布时写入卡片，原记录缺失不影响追溯。
