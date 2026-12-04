@@ -12,7 +12,7 @@ PATH_RE = re.compile(r"(?:(?<![A-Za-z0-9])[A-Za-z]:[\\/]|\.{1,2}[\\/]|~[\\/]|\\\
 DIRECT_RE = re.compile(r"找|在|放|存|路径|位置|目录|(?i:\bwhere\b|\bpath\b|\blocated\b)")
 ASK_LOCATION_RE = re.compile(r"在哪|哪个(路径|目录|文件夹|位置)|路径是什么|(?i:where (is|are|can i find|do you keep))")
 QUERY_RE = re.compile(r"<user_query>\s*(.*?)\s*</user_query>", re.S)
-FOLLOWUP_MARK = "[memory]"
+FOLLOWUP_PREFIX = "[memory] 本轮对话"
 TRIGGERS = ("remember", "correction", "directed", "asked_location")
 MIN_TURNS_TO_QUEUE = 2
 
@@ -40,7 +40,7 @@ class Signals:
 
 
 def is_memory_followup(turn: Turn) -> bool:
-    return turn.role == "user" and FOLLOWUP_MARK in turn.text[:300]
+    return turn.role == "user" and FOLLOWUP_PREFIX in turn.text[:300]
 
 
 def read_turns(path: Path) -> list[Turn]:

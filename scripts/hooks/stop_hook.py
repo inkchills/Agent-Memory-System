@@ -13,7 +13,7 @@ SKILL_DIR = Path(__file__).resolve().parents[2]
 SKILL_PATH = SKILL_DIR / "SKILL.md"
 PYYAML_HINT = f"missing dependency PyYAML: run python -m pip install -r {SKILL_DIR / 'requirements.txt'}"
 FOLLOWUP = (
-    "[memory] 本轮对话里有可能值得长期记住的内容（信号：{summary}；聊天记录：{transcript}）。"
+    "{prefix}里有可能值得长期记住的内容（信号：{summary}；聊天记录：{transcript}）。"
     "请读取 {skill}，按其中“即时提炼”一节处理：只写候选卡；符合自动通道的指路卡、事实卡用 publish --auto 发布；"
     "其余候选卡留给用户审核。如果都不值得记，只回复“无需记忆”。"
 )
@@ -36,9 +36,7 @@ def handle(payload: dict) -> dict:
     last_line = entry.get("last_line", 0)
     last_line = last_line if isinstance(last_line, int) else 0
     turns = signals.read_turns(Path(transcript))
-    fresh = [t for t in turns if t.line > last_line]
-    if entry.get("pending", False):
-        fresh = _after_last_followup(fresh, signals)
+    fresh = _after_last_followup([t for t in turns if t.line > last_line], signals)
     pending = False
     response: dict = {}
     found = signals.detect(_without_followups(fresh, signals))
@@ -50,7 +48,8 @@ def handle(payload: dict) -> dict:
         events.record("correction", conversation=conversation, hit=hit, flagged=flagged, subjects=_subjects(hit, cwd, store))
     if found.should_distill:
         pending = True
-        response = {"followup_message": FOLLOWUP.format(summary=found.summary(), transcript=transcript, skill=SKILL_PATH)}
+        response = {"followup_message": FOLLOWUP.format(
+            prefix=signals.FOLLOWUP_PREFIX, summary=found.summary(), transcript=transcript, skill=SKILL_PATH)}
     else:
         overall = signals.detect(_without_followups(turns, signals))
         if overall.user_turns >= signals.MIN_TURNS_TO_QUEUE:
@@ -80,7 +79,7 @@ def _subjects(card_ids: list, cwd: Path, store) -> list:
 
 
 def _after_last_followup(turns: list, signals) -> list:
-    """Turns after the last recorded follow-up; all of them if the follow-up never got recorded."""
+    """Turns from the last follow-up on (it and its reply are dropped later); all of them if there is none."""
     marks = [i for i, turn in enumerate(turns) if signals.is_memory_followup(turn)]
     return turns[marks[-1]:] if marks else turns
 

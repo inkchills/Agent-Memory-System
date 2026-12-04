@@ -74,6 +74,21 @@ def test_memory_followup_is_ignored(tmp_path):
     assert found.hits == {} and found.user_turns == 0
 
 
+def test_user_text_tagged_memory_is_not_a_followup(tmp_path):
+    found = detect(tmp_path, [("user", "[memory] 记住：日志在 C:\\logs 下面")])
+    assert "remember" in found.hits and found.user_turns == 1
+
+
+@pytest.mark.parametrize("text, expected", [
+    (signals.FOLLOWUP_PREFIX + "里有内容", True),
+    ("x" * 290 + signals.FOLLOWUP_PREFIX, False),
+    ("x" * 280 + signals.FOLLOWUP_PREFIX, True),
+])
+def test_followup_prefix_within_300_chars(text, expected):
+    assert signals.is_memory_followup(signals.Turn(1, "user", text)) is expected
+    assert not signals.is_memory_followup(signals.Turn(1, "assistant", text))
+
+
 def test_plain_chat_has_no_trigger(tmp_path):
     found = detect(tmp_path, [("user", "帮我看下这段代码"), ("assistant", "好的")])
     assert not found.should_distill and found.user_turns == 1

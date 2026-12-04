@@ -166,6 +166,24 @@ def test_completed_followup_reply_does_not_retrigger(env):
     assert inbox.load_hook_state()["c1"]["pending"] is False
 
 
+def test_followup_message_uses_shared_prefix(env):
+    from memlib import signals
+
+    hook = load_hook("stop_hook")
+    transcript = env.tmp / "t.jsonl"
+    turns = _start_followup(hook, env, transcript)
+    assert turns[-1][1].startswith(signals.FOLLOWUP_PREFIX)
+
+
+def test_lost_state_after_answered_followup_does_not_retrigger(env):
+    hook = load_hook("stop_hook")
+    transcript = env.tmp / "t.jsonl"
+    turns = _start_followup(hook, env, transcript) + [("assistant", "已写候选卡")]
+    (env.personal / "hook-state.json").unlink()
+    write_transcript(transcript, turns)
+    assert hook.handle(payload(transcript, env)) == {}
+
+
 def test_new_signal_after_aborted_followup_triggers(env):
     hook = load_hook("stop_hook")
     transcript = env.tmp / "t.jsonl"
