@@ -1,0 +1,124 @@
+from datetime import date
+
+import pytest
+
+from factory import card_text, put_card
+from memlib import lifecycle, store
+
+TODAY = date(2026, 12, 4)
+
+
+def personal(env):
+    return store.get_layer("personal", env.project)
+
+
+def test_add_candidate_routes_by_scope(env):
+    layer, card = lifecycle.add_candidate(card_text(), env.project, TODAY)
+    assert layer.name == "personal" and store.find_card(layer, card.id, "candidates")
+    text = card_text(id="proc-build", type="procedure", scope="project", subject="build.cmd")
+    layer, _ = lifecycle.add_candidate(text, env.project, TODAY)
+    assert layer.name == "project"
+
+
+def test_add_candidate_duplicate_id(env):
+    lifecycle.add_candidate(card_text(), env.project, TODAY)
+    with pytest.raises(lifecycle.LifecycleError, match="already exists"):
+        lifecycle.add_candidate(card_text(), env.project, TODAY)
+
+
+def test_add_candidate_rejects_published_id(env):
+    put_card(personal(env))
+    with pytest.raises(lifecycle.LifecycleError, match="already exists"):
+        lifecycle.add_candidate(card_text(), env.project, TODAY)
+
+
+def test_publish_rejects_already_published_id(env):
+    put_card(personal(env))
+    put_card(personal(env), sub="candidates")
+    with pytest.raises(lifecycle.LifecycleError, match="already published"):
+        lifecycle.publish("pitfall-ps-utf8", env.project, TODAY)
+    assert store.find_card(personal(env), "pitfall-ps-utf8", "candidates") is not None
+
+
+def test_publish_moves_card(env):
+    lifecycle.add_candidate(card_text(), env.project, TODAY)
+    assert lifecycle.publish("pitfall-ps-utf8", env.project, TODAY).ok
+    card = store.find_card(personal(env), "pitfall-ps-utf8", "cards")
+    assert card.meta["status"] == "published"
+    assert card.meta["publish_mode"] == "manual"
+    assert card.meta["review_after"] == date(2027, 3, 4)
+    assert store.find_card(personal(env), "pitfall-ps-utf8", "candidates") is None
+    assert store.read_log(personal(env).root, "audit.jsonl")[-1]["action"] == "publish"
+
+
+def test_publish_failure_keeps_candidate(env):
+    lifecycle.add_candidate(card_text(body="一。二。三。四。五。六。"), env.project, TODAY)
+    result = lifecycle.publish("pitfall-ps-utf8", env.project, TODAY)
+    assert not result.ok
+    assert store.find_card(personal(env), "pitfall-ps-utf8", "candidates") is not None
+
+
+def test_supersede_archives_old(env):
+    lifecycle.add_candidate(card_text(), env.project, TODAY)
+    lifecycle.publish("pitfall-ps-utf8", env.project, TODAY)
+    lifecycle.add_candidate(card_text(id="pitfall-ps-utf8-v2", body="改用 chcp 65001。"), env.project, TODAY)
+    assert lifecycle.supersede("pitfall-ps-utf8", "pitfall-ps-utf8-v2", env.project, TODAY).ok
+    old = store.find_card(personal(env), "pitfall-ps-utf8", "archive")
+    assert old.meta["status"] == "superseded" and old.meta["superseded_by"] == "pitfall-ps-utf8-v2"
+
+
+def test_location_replaces_dead_path_but_not_live_one(env, tmp_path):
+    old_path, new_path = tmp_path / "old.env", tmp_path / "new.env"
+    old_path.write_text("x", encoding="utf-8")
+    new_path.write_text("x", encoding="utf-8")
+    loc = dict(type="location", subject="secret.openai", kind="secret", origin="user-directed")
+    put_card(personal(env), id="loc-old", path=str(old_path), body="旧位置。", **loc)
+    lifecycle.add_candidate(card_text(id="loc-new", path=str(new_path), body="新位置。", **loc), env.project, TODAY)
+    blocked = lifecycle.publish("loc-new", env.project, TODAY, auto=True)
+    assert not blocked.ok and any("conflicts" in e for e in blocked.errors)
+    assert store.find_card(personal(env), "loc-new", "candidates") is not None
+    old_path.unlink()
+    assert lifecycle.publish("loc-new", env.project, TODAY, auto=True).ok
+    assert store.find_card(personal(env), "loc-old", "archive").meta["superseded_by"] == "loc-new"
+
+
+def test_reject_blocks_identical_readd(env):
+    lifecycle.add_candidate(card_text(), env.project, TODAY)
+    lifecycle.reject("pitfall-ps-utf8", "一次性问题", env.project)
+    assert store.find_card(personal(env), "pitfall-ps-utf8", "candidates") is None
+    with pytest.raises(lifecycle.LifecycleError, match="rejected before"):
+        lifecycle.add_candidate(card_text(), env.project, TODAY)
+
+
+def test_retire(env):
+    put_card(personal(env))
+    lifecycle.retire("pitfall-ps-utf8", env.project)
+    assert store.find_card(personal(env), "pitfall-ps-utf8", "archive").meta["status"] == "retired"
+    assert store.find_card(personal(env), "pitfall-ps-utf8", "cards") is None
+
+
+def test_pin_budget(env):
+    for i in range(4):
+        put_card(personal(env), id=f"pin-card-{i}", subject=f"s{i}", body="长" * 100 + "。")
+    for i in range(3):
+        lifecycle.set_pinned(f"pin-card-{i}", env.project, TODAY, on=True)
+    with pytest.raises(lifecycle.LifecycleError, match="budget"):
+        lifecycle.set_pinned("pin-card-3", env.project, TODAY, on=True)
+    assert store.find_card(personal(env), "pin-card-3", "cards").meta["pinned"] is False
+
+
+def test_renew_and_demote(env):
+    put_card(personal(env), needs_review=True)
+    lifecycle.renew("pitfall-ps-utf8", env.project, TODAY)
+    card = store.find_card(personal(env), "pitfall-ps-utf8", "cards")
+    assert card.meta["review_after"] == date(2027, 3, 4) and card.meta["needs_review"] is False
+    assert lifecycle.demote("pitfall-ps-utf8", env.project) == "medium"
+    assert lifecycle.demote("pitfall-ps-utf8", env.project) == "low"
+
+
+def test_flag_review_and_mark_stale(env):
+    card = put_card(personal(env))
+    assert lifecycle.flag_review(["pitfall-ps-utf8", "unknown-id"], env.project, "test") == ["pitfall-ps-utf8"]
+    assert store.find_card(personal(env), card.id, "cards").meta["needs_review"] is True
+    lifecycle.mark_stale(personal(env), store.find_card(personal(env), card.id, "cards"), "gone")
+    assert store.find_card(personal(env), card.id, "cards").meta["status"] == "stale"
