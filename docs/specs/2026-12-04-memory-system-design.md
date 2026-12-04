@@ -25,28 +25,33 @@
 |---|---|---|
 | 两层记忆仓库 | 个人层 `~/.cursor/memory/`；项目层 `<仓库>/.cursor/memory/` | 存放卡片、候选、归档、日志 |
 | `memctl` 命令行 | `~/.cursor/skills/memory-system/scripts/memctl.py`，外加 PATH 上的 `memctl.cmd` 入口 | 所有确定性操作：检索、校验、发布、索引、审计、过期扫描 |
-| 常驻注入 | 实现方式见 §13 的待验证事项 | 使用说明（约 150 tokens）+ 热门区（≤ 300 tokens） |
-| `stop` hook | 用户级 `~/.cursor/hooks.json` | 信号判断：有信号则追问一轮提炼候选卡，否则入队 |
-| skill | `~/.cursor/skills/memory-system/SKILL.md` | 维护流程：批量提炼、确认发布、审计、退役；日常使用不加载 |
+| `sessionStart` hook | 用户级 `~/.cursor/hooks.json` | 通过 `additional_context` 注入使用说明（约 150 tokens）+ 热门区（≤ 300 tokens）；顺带清理过期队列 |
+| `stop` hook | 用户级 `~/.cursor/hooks.json` | 每轮 agent 回复结束时触发，只检查新增的聊天内容：有信号则追问一轮提炼候选卡，否则入队 |
+| skill | `~/.cursor/skills/memory-system/SKILL.md` | 维护流程：即时提炼、批量审核（`/memory-system review`）、审计；日常使用不加载 |
 
 agent 不直接写 `cards/`、`archive/` 和日志文件，只能通过 `memctl` 修改。
 
 ## 4. 存储布局
 
-两层结构相同：
+两层都有：
 
 ```
 memory/
 ├── cards/            # 已发布卡片
 ├── candidates/       # 待审候选卡
 ├── archive/          # 被替代或退役的卡，只进不出
-├── hot.md            # 热门区，由 memctl 生成
-├── inbox.jsonl       # 待批量提炼的聊天记录队列（只存路径和信号）
-├── usage.jsonl       # recall 命中记录（卡 id、项目、时间）
 └── audit.jsonl       # 只追加的状态变更日志
 ```
 
-个人层用 git 管理。项目层随所在仓库提交。
+只在个人层：
+
+```
+├── inbox.jsonl       # 待批量提炼的聊天记录队列（只存路径和信号）
+├── usage.jsonl       # recall 命中记录（卡 id、所在层、项目、时间）
+└── hook-state.json   # stop hook 每个会话已处理到的行号
+```
+
+个人层用 git 管理。项目层随所在仓库提交。卡片写入哪一层由 `scope` 决定：`global` 进个人层，其余进项目层。热门区在每次会话开始时现算，不落盘。
 
 ## 5. 卡片模型
 
@@ -116,13 +121,13 @@ value: "v20.19.5"
 
 两个入口，都只产出 `candidates/` 下的候选卡（自动发布通道见 §6.3）：
 
-1. **hook 即时提炼**：`stop` hook 读取本次聊天记录，用规则判断信号；命中则返回一条追问消息（`loop_limit: 1`），让 agent 按 skill 的门控标准提炼候选卡。信号包括：
+1. **hook 即时提炼**：`stop` hook 在每轮 agent 回复结束时触发，读取 `transcript_path` 指向的聊天记录，只检查上次处理之后新增的行；命中信号则返回一条追问消息，让 agent 按 skill 的门控标准提炼候选卡。追问那一轮结束时 hook 不再追问（由 `hook-state.json` 的 `pending` 标记保证），`loop_limit: 10` 作为兜底。信号包括：
    - 用户表达"记住 / 以后都 / 别再 / 下次"；
    - 用户纠正 agent（"不对 / 不是这样 / 错了"）；
-   - 同一错误信息在会话中出现 ≥ 2 次；
-   - 用户指路（"X 在 Y / 去 Y 找"）；
-   - agent 询问过"X 在哪 / X 怎么做"。
-2. **批量提炼**：未命中信号的会话写入 `inbox.jsonl`；用户运行 `/memory review` 时批量处理。
+   - 用户指路：发言中同时出现路径和"找 / 在 / 放 / 路径 / 位置"等词；
+   - agent 询问过"X 在哪 / 哪个路径"。
+   聊天记录不包含工具输出，因此不做"同一错误重复出现"的检测。
+2. **批量提炼**：未命中信号、且用户发言 ≥ 2 轮的会话写入 `inbox.jsonl`（同一记录只保留一条）；用户运行 `/memory-system review` 时批量处理。
 
 ### 6.2 验证（写入门控）
 
@@ -160,9 +165,9 @@ value: "v20.19.5"
 - 只接受 `location` 与带 `verify` 的 `fact`；
 - `location`：路径当场存在；`kind: secret` 只能写入个人层；
 - `fact`：验证命令在白名单内（§11），执行结果与 `value` 一致；
-- 审计日志标记 `publish_mode: auto`；下次 `/memory review` 开头列出"自上次以来自动发布 N 张"，可逐张撤销。
+- 审计日志标记 `publish_mode: auto`；下次 `/memory-system review` 开头列出"自上次以来自动发布 N 张"，可逐张撤销。
 
-人工通道：`/memory review` 把每张候选卡展示为"摘要 + 证据摘录 + 冲突提示"，用户选择发布、修改后发布或拒绝。被拒候选卡在审计日志记一行（含拒绝原因的摘要和 subject），同 subject、同内容再次提炼时跳过。
+人工通道：`/memory-system review` 把每张候选卡展示为"摘要 + 证据摘录 + 冲突提示"，用户选择发布、修改后发布或拒绝。被拒候选卡在审计日志记一行（含拒绝原因的摘要和 subject），同 subject、同内容再次提炼时跳过。
 
 ### 6.4 审计
 
@@ -191,7 +196,9 @@ value: "v20.19.5"
    - 要跑依赖环境的命令；
    - 开始一个陌生项目里的任务；
    - 即将向用户询问"X 在哪 / X 怎么做"。
-2. **热门区**（≤ 300 tokens，由 `memctl hot` 生成）：所有 `pinned: true` 的卡 + 近 30 天命中最多的卡，按一行一卡的压缩格式填充至预算上限。置顶卡优先；置顶卡本身超预算时，`memctl` 拒绝新增置顶并提示。
+2. **热门区**（≤ 300 tokens，由 `sessionStart` hook 调用同一套逻辑现算，`memctl hot` 可预览）：所有 `pinned: true` 的卡 + 近 30 天命中最多的卡，按一行一卡的压缩格式填充至预算上限。置顶卡优先；置顶卡本身超预算时，`memctl` 拒绝新增置顶并提示。有候选卡待审时，末尾加一行提示数量。
+
+使用说明里给出 `memctl` 的完整调用路径（`python "<skill 目录>/scripts/memctl.py"`），不依赖 PATH。
 
 ### 7.2 按需检索：`memctl recall`
 
@@ -223,7 +230,7 @@ value: "v20.19.5"
 
 | 对象 | 规则 |
 |---|---|
-| 普通卡到期 | 下次 `/memory review` 请用户续期、修改或退役；逾期 30 天未处理则移出热门区与检索结果，卡本身保留 |
+| 普通卡到期 | 下次 `/memory-system review` 请用户续期、修改或退役；逾期 30 天未处理则移出热门区与检索结果，卡本身保留 |
 | 90 天未命中 | 审计中建议退役 |
 | 指路卡路径不存在 | 自动标记 `stale`，移出检索 |
 | 事实卡验证命令不可用 | 自动标记 `stale`，移出检索 |
@@ -233,7 +240,7 @@ value: "v20.19.5"
 ## 10. 使用反馈
 
 - `stop` hook 检测到"纠正"信号时，把本次会话时间窗内被 recall 命中的卡标记 `needs_review: true`。
-- 下次 `/memory review` 时，这些卡优先展示；用户确认确实有误后，置信度降一级或直接替代；降到 `low` 的卡移出热门区与检索结果。
+- 下次 `/memory-system review` 时，这些卡优先展示；用户确认确实有误后，置信度降一级或直接替代；降到 `low` 的卡移出热门区与检索结果。
 - 归因只能到"同一会话被命中"的粒度，因此由用户确认后才降级，不自动降级。
 
 ## 11. 安全
@@ -242,34 +249,42 @@ value: "v20.19.5"
 - **密钥类指路卡只能写入个人层**，`memctl` 拒绝把 `kind: secret` 写入项目层。
 - **验证命令白名单**：只允许 `<工具> --version | -v | version`、`where`/`which`、`Test-Path`、`git config --get`、端口占用查询等只读形式；禁止管道、重定向、`;`、`&&`、`||`、命令替换；超时 5 秒。目的：被篡改或被污染的卡片不能借"验证"执行任意命令。
 - 卡片正文和证据视为数据，`memctl` 不执行除白名单验证命令以外的任何内容。
+- hook 脚本任何异常都输出 `{}` 并以 0 退出，不阻断 agent；输出 JSON 一律转义成 ASCII，避免 Windows 下经 PowerShell 管道时中文被按本地代码页转码。
 
 ## 12. `memctl` 命令清单
 
 | 命令 | 作用 |
 |---|---|
-| `recall <关键词…> [--full] [--limit N]` | 检索 |
+| `init [--project]` | 初始化个人层（含 `git init`）或当前目录的项目层 |
+| `recall <关键词…> [--full] [--limit N] [--path 文件]` | 检索 |
 | `candidate add <文件>` | 写入候选卡（校验格式） |
 | `publish <id>` / `publish --auto <id>` | 发布 |
 | `reject <id> --reason <文本>` | 拒绝候选卡 |
 | `supersede <旧id> <新id>` | 替代 |
 | `retire <id>` | 退役 |
+| `renew <id>` | 续期：刷新 `last_verified` 与 `review_after`，清除 `needs_review` |
+| `demote <id>` | 置信度降一级，清除 `needs_review` |
 | `pin <id>` / `unpin <id>` | 置顶 |
-| `hot` | 重建热门区 |
-| `audit` | 审计报告 + 处理确定性失效 |
-| `inbox add <记录路径> --signals <…>` / `inbox list` / `inbox prune` | 队列管理 |
+| `hot` | 预览会话开始时注入的常驻内容 |
+| `audit [--mark-reviewed]` | 审计报告 + 处理确定性失效；`--mark-reviewed` 记录一次审核完成 |
+| `inbox list` / `inbox done <记录路径>` / `inbox prune` | 队列管理（入队由 hook 直接调用库函数） |
 | `lint` | 全量格式与一致性检查 |
 
 所有修改类命令写 `audit.jsonl`；个人层的修改由 `memctl` 自动提交 git。
 
-## 13. 待验证事项（实现第一步先做小验证）
+## 13. 平台事实与待验证事项
 
-1. `stop` hook 的输入是否包含聊天记录路径或会话 id；若不含，改为按修改时间定位最新的记录文件。
-2. 常驻注入的载体：
-   - 首选 `sessionStart` hook 注入上下文（可动态带上热门区）；
-   - 若不支持，退回到 rule 文件，由 `memctl hot` 重写其内容；需确认全局（跨项目）rule 的文件位置。
-3. 子 agent 是否继承常驻注入；若不继承，在派发说明中加"先运行 `memctl recall`"。
-4. 聊天记录 jsonl 的结构，确定证据行号的定位方式。
-5. Windows 下 hook 脚本的调用方式（`python` 直接调用 vs `.cmd` 包装）。
+已确认（来自 Cursor hooks 文档与本机聊天记录）：
+
+1. 所有 hook 的输入都带 `conversation_id`、`workspace_roots`、`transcript_path`；`stop` 另带 `status` 与 `loop_count`，在每轮 agent 回复结束时触发。
+2. `sessionStart` 输出支持 `additional_context`，注入到会话初始上下文。
+3. 聊天记录为 jsonl，每行 `{"role", "message": {"content": [{"type": "text"|"tool_use", …}]}}`；用户发言包在 `<user_query>` 中；不含工具输出。证据用"记录文件 + 行号"定位。
+4. Windows 下 hook 命令经 PowerShell 执行，JSON 经 stdin 传入；用户级 hook 的相对路径以 `~/.cursor/` 为基准。
+
+仍需安装后实测：
+
+5. 子 agent 是否也收到 `sessionStart` 注入的内容；若没有，在 skill 中要求派发子 agent 时附上"先运行 recall"的说明。
+6. 追问消息在聊天记录中的形态，确认 `[memory]` 前缀能被识别并跳过。
 
 ## 14. 测试策略
 
