@@ -1,5 +1,5 @@
 from factory import card_text, put_card
-from memlib import cli, store
+from memlib import cli, inbox, store
 
 
 def run(capsys, *argv):
@@ -80,6 +80,20 @@ def test_candidate_add_reports_malformed_yaml(env, capsys):
     source.write_text("---\nid: [unclosed\n---\n正文。\n", encoding="utf-8")
     code, _, err = run(capsys, "candidate", "add", str(source))
     assert code == 1 and err.startswith("error:")
+
+
+def test_inbox_done_passes_reason(env, capsys):
+    inbox.add("a.jsonl", "c1", "x")
+    code, out, _ = run(capsys, "inbox", "done", "a.jsonl", "--reason", "nothing to keep")
+    assert code == 0 and "removed" in out
+    [line] = [e for e in store.read_log(env.personal, "audit.jsonl") if e.get("action") == "inbox-done"]
+    assert line["transcript"] == "a.jsonl" and line["reason"] == "nothing to keep"
+
+
+def test_inbox_done_default_reason(env, capsys):
+    inbox.add("a.jsonl", "c1", "x")
+    assert run(capsys, "inbox", "done", "a.jsonl")[0] == 0
+    assert [e["reason"] for e in store.read_log(env.personal, "audit.jsonl") if e.get("action") == "inbox-done"] == ["done"]
 
 
 def test_hot_and_lint(env, capsys):

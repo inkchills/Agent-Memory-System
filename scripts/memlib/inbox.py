@@ -26,12 +26,24 @@ def add(transcript: str, conversation_id: str, signals: str) -> None:
     store.write_log(store.personal_root(), INBOX, kept)
 
 
-def done(transcript: str) -> bool:
+def _audit_removal(action: str, entry: dict, reason: str) -> None:
+    record = {"action": action, "transcript": entry.get("transcript"), "reason": reason}
+    if "ts" in entry:
+        record["entry_ts"] = entry["ts"]  # "ts" itself is the removal time stamped by append_log
+    if "signals" in entry:
+        record["signals"] = entry["signals"]
+    store.append_log(store.personal_root(), "audit.jsonl", record)
+
+
+def done(transcript: str, reason: str = "done") -> bool:
     current = entries()
     kept = [e for e in current if e.get("transcript") != transcript]
     if len(kept) == len(current):
         return False
     store.write_log(store.personal_root(), INBOX, kept)
+    for entry in current:
+        if entry.get("transcript") == transcript:
+            _audit_removal("inbox-done", entry, reason)
     return True
 
 
@@ -48,11 +60,20 @@ def _cutoff(today: date) -> datetime:
 
 def prune(today: date) -> int:
     cutoff = _cutoff(today)
-    current = entries()
-    kept = [e for e in current if (ts := _timestamp(e)) is not None and ts >= cutoff]
-    if len(kept) != len(current):
+    kept, removed = [], []
+    for entry in entries():
+        ts = _timestamp(entry)
+        if ts is None:
+            removed.append((entry, "malformed"))
+        elif ts < cutoff:
+            removed.append((entry, "expired"))
+        else:
+            kept.append(entry)
+    if removed:
         store.write_log(store.personal_root(), INBOX, kept)
-    return len(current) - len(kept)
+        for entry, reason in removed:
+            _audit_removal("inbox-prune", entry, reason)
+    return len(removed)
 
 
 def load_hook_state() -> dict:

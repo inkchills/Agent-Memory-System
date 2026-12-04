@@ -114,7 +114,7 @@ def cmd_inbox(args, cwd, today):
         if not args.transcript:
             print("error: inbox done needs a transcript path", file=sys.stderr)
             return 2
-        print("removed" if inbox.done(args.transcript) else "not queued")
+        print("removed" if inbox.done(args.transcript, reason=args.reason) else "not queued")
         return 0
     print(f"pruned {inbox.prune(today)}")
     return 0
@@ -184,6 +184,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("inbox")
     p.add_argument("action", choices=["list", "done", "prune"])
     p.add_argument("transcript", nargs="?")
+    p.add_argument("--reason", default="done")
     p.set_defaults(func=cmd_inbox)
 
     sub.add_parser("lint").set_defaults(func=cmd_lint)

@@ -36,8 +36,8 @@ python $M init
 | `python $M lint` | 发布前检查格式与冲突 |
 | `python $M hot` | 预览常驻上下文 |
 | `python $M audit [--mark-reviewed]` | 审计报告 / 记录一次审核完成 |
-| `python $M inbox list` / `inbox done <记录路径>` | 待提炼队列 |
-| `python $M inbox prune` | 清理过期的待提炼记录 |
+| `python $M inbox list` / `inbox done <记录路径> [--reason "<原因>"]` | 待提炼队列（移除会写入个人层审计日志） |
+| `python $M inbox prune` | 清理过期或格式损坏的待提炼记录 |
 | `python $M init` | 初始化个人层（一次性） |
 | `python $M init --project` | 在当前项目根目录启用项目层 |
 
@@ -50,6 +50,17 @@ python $M init
 - `scope: global` 进个人层；`project` 或路径通配（如 `src/api/**`）进项目层。密钥类指路卡只能是 `global`。
 - 事实卡的 value 必须加引号写成字符串（如 "3.10"），否则会被按数字解析。
 - 卡片 id 在个人层和项目层之间全局唯一。
+
+## 卡片生命周期
+
+| 状态 | 目录 | 参与 recall / 热门区 | 清理 |
+|---|---|---|---|
+| `candidate` | `candidates/` | 否 | 发布后移走；拒绝时删除并在审计日志留指纹 |
+| `published` | `cards/` | 是（逾期 30 天或置信度 low 时否） | 无 |
+| `stale` | `cards/` | 否 | 等审核时续期、替代或退役 |
+| `superseded` / `retired` | `archive/` | 否 | 永久保留 |
+
+原始聊天记录是 Cursor 的文件，memctl 从不删除；证据摘录和 hash 在发布时已写入卡片，原记录缺失不影响追溯。
 
 ## 写入门控
 
