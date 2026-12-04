@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Cursor stop hook: distill memory on strong signals, otherwise queue the transcript."""
 import json
+import os
 import sys
 import traceback
 from datetime import datetime
@@ -8,9 +9,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from memlib import inbox, lifecycle, recall, signals, store  # noqa: E402
-
-STATE_FILE = "hook-state.json"
 SKILL_PATH = Path(__file__).resolve().parents[2] / "SKILL.md"
 FOLLOWUP = (
     "[memory] 本轮对话里有可能值得长期记住的内容（信号：{summary}；聊天记录：{transcript}）。"
@@ -19,22 +17,9 @@ FOLLOWUP = (
 )
 
 
-def _load_state(root: Path) -> dict:
-    path = root / STATE_FILE
-    if not path.exists():
-        return {}
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError:
-        return {}
-
-
-def _save_state(root: Path, state: dict) -> None:
-    root.mkdir(parents=True, exist_ok=True)
-    (root / STATE_FILE).write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
-
-
 def handle(payload: dict) -> dict:
+    from memlib import clock, inbox, lifecycle, recall, signals, store
+
     if payload.get("status") != "completed":
         return {}
     transcript = payload.get("transcript_path")
@@ -43,30 +28,42 @@ def handle(payload: dict) -> dict:
     conversation = payload.get("conversation_id") or transcript
     roots = payload.get("workspace_roots") or []
     cwd = Path(roots[0]) if roots else Path.home()
-    root = store.personal_root()
-    state = _load_state(root)
-    entry = state.get(conversation, {"last_line": 0, "pending": False})
+    state = inbox.load_hook_state()
+    entry = state.get(conversation)
+    entry = entry if isinstance(entry, dict) else {}
+    last_line = entry.get("last_line", 0)
+    last_line = last_line if isinstance(last_line, int) else 0
     turns = signals.read_turns(Path(transcript))
-    fresh = [t for t in turns if t.line > entry["last_line"]]
-    entry["last_line"] = max((t.line for t in turns), default=entry["last_line"])
+    fresh = [t for t in turns if t.line > last_line]
+    pending = False
     response: dict = {}
-    if entry.get("pending"):
-        entry["pending"] = False
-    else:
+    if not entry.get("pending", False):
         found = signals.detect(fresh)
         if found.hits.get("correction"):
-            started = datetime.fromtimestamp(Path(transcript).stat().st_ctime).replace(microsecond=0)
+            st = Path(transcript).stat()
+            started = datetime.fromtimestamp(getattr(st, "st_birthtime", st.st_ctime)).replace(microsecond=0)
             lifecycle.flag_review(recall.hit_ids_since(started), cwd, f"user correction in {conversation}")
         if found.should_distill:
-            entry["pending"] = True
+            pending = True
             response = {"followup_message": FOLLOWUP.format(summary=found.summary(), transcript=transcript, skill=SKILL_PATH)}
         else:
             overall = signals.detect(turns)
             if overall.user_turns >= signals.MIN_TURNS_TO_QUEUE:
                 inbox.add(transcript, conversation, overall.summary())
-    state[conversation] = entry
-    _save_state(root, state)
+    state[conversation] = {"last_line": max((t.line for t in turns), default=last_line), "pending": pending, "ts": clock.now_iso()}
+    inbox.save_hook_state(state)
     return response
+
+
+def _log_error(hook: str) -> None:
+    try:
+        root = Path(os.environ.get("MEMORY_HOME") or Path.home() / ".cursor" / "memory")
+        root.mkdir(parents=True, exist_ok=True)
+        record = {"ts": datetime.now().replace(microsecond=0).isoformat(), "hook": hook, "error": traceback.format_exc()}
+        with (root / "hook-errors.jsonl").open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
 
 
 def main() -> None:
@@ -74,10 +71,7 @@ def main() -> None:
         raw = sys.stdin.buffer.read().decode("utf-8", errors="replace")
         out = handle(json.loads(raw or "{}"))
     except Exception:  # a broken hook must never block the agent
-        try:
-            store.append_log(store.personal_root(), "hook-errors.jsonl", {"hook": "stop", "error": traceback.format_exc()})
-        except Exception:
-            pass
+        _log_error("stop")
         out = {}
     sys.stdout.write(json.dumps(out, ensure_ascii=True))
 

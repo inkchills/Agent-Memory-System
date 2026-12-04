@@ -1,8 +1,12 @@
 import importlib.util
 import json
+import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
+
+import pytest
 
 from factory import put_card, write_transcript
 from memlib import inbox, recall, store
@@ -86,3 +90,69 @@ def test_session_start_injects_note_and_pinned(env):
     out = load_hook("session_start_hook").handle({"workspace_roots": [str(env.project)]})
     assert "memctl.py" in out["additional_context"]
     assert "[pitfall]" in out["additional_context"]
+
+
+@pytest.mark.parametrize("name", ["stop_hook", "session_start_hook"])
+def test_hook_survives_missing_memlib(env, name):
+    orphan = env.tmp / "orphan" / "hooks"
+    orphan.mkdir(parents=True)
+    shutil.copy(HOOKS / f"{name}.py", orphan)
+    result = subprocess.run([sys.executable, str(orphan / f"{name}.py")], input=b"{}", capture_output=True)
+    assert result.returncode == 0 and result.stdout == b"{}"
+    assert "memlib" in (env.personal / "hook-errors.jsonl").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("state", ["[1,2]", '{"c1": {}}', '{"c1": 5}', "\xff\xfe broken"])
+def test_stop_tolerates_corrupt_state(env, state):
+    (env.personal / "hook-state.json").write_bytes(state.encode("latin-1"))
+    transcript = env.tmp / "t.jsonl"
+    write_transcript(transcript, [("user", "记住：日志在 C:\\logs 下面")])
+    out = load_hook("stop_hook").handle(payload(transcript, env))
+    assert out["followup_message"].startswith("[memory]")
+    saved = json.loads((env.personal / "hook-state.json").read_text(encoding="utf-8"))
+    assert saved["c1"]["pending"] is True and "ts" in saved["c1"]
+    assert not (env.personal / "hook-state.json.tmp").exists()
+
+
+def test_session_start_prunes_stale_hook_state(env):
+    state = {"old": {"last_line": 1, "ts": "2026-10-01T00:00:00"},
+             "nots": {"last_line": 1},
+             "bad": {"last_line": 1, "ts": "yesterday"},
+             "junk": 5,
+             "fresh": {"last_line": 1, "ts": "2026-12-03T12:00:00"}}
+    (env.personal / "hook-state.json").write_text(json.dumps(state), encoding="utf-8")
+    load_hook("session_start_hook").handle({"workspace_roots": [str(env.project)]})
+    assert list(inbox.load_hook_state()) == ["fresh"]
+
+
+def test_session_start_injects_even_if_prune_fails(env, monkeypatch):
+    def boom(today):
+        raise RuntimeError("prune broke")
+
+    monkeypatch.setattr(inbox, "prune", boom)
+    monkeypatch.setattr(inbox, "prune_hook_state", boom)
+    out = load_hook("session_start_hook").handle({"workspace_roots": [str(env.project)]})
+    assert "memctl.py" in out["additional_context"]
+
+
+def test_correction_ignores_cards_recalled_before_conversation(env):
+    personal = store.get_layer("personal", env.project)
+    card = put_card(personal)
+    recall.record_usage([recall.Hit(card, personal, 1)])
+    time.sleep(1.1)
+    transcript = env.tmp / "late.jsonl"
+    write_transcript(transcript, [("user", "PowerShell 乱码怎么办"), ("assistant", "先设 UTF8"),
+                                  ("user", "不对，还是乱码"), ("assistant", "抱歉")])
+    out = load_hook("stop_hook").handle(payload(transcript, env))
+    assert "followup_message" in out
+    assert store.find_card(personal, card.id, "cards").meta["needs_review"] is False
+
+
+def test_session_start_main_is_ascii_and_never_raises(env):
+    script = HOOKS / "session_start_hook.py"
+    broken = subprocess.run([sys.executable, str(script)], input=b"not json", capture_output=True)
+    assert broken.returncode == 0 and broken.stdout == b"{}"
+    stdin = json.dumps({"workspace_roots": [str(env.project)]}).encode()
+    real = subprocess.run([sys.executable, str(script)], input=stdin, capture_output=True)
+    assert real.returncode == 0
+    assert "memctl.py" in json.loads(real.stdout.decode("ascii"))["additional_context"]
