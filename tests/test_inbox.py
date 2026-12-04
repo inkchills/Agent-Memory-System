@@ -19,3 +19,18 @@ def test_prune_old(env):
     ])
     assert inbox.prune(date(2026, 12, 4)) == 1
     assert [e["transcript"] for e in inbox.entries()] == ["new"]
+
+
+def test_prune_drops_entries_with_bad_ts(env):
+    store.write_log(store.personal_root(), inbox.INBOX, [
+        {"transcript": "no-ts"},
+        {"ts": "yesterday", "transcript": "bad-ts"},
+        {"ts": "2026-12-01T00:00:00", "transcript": "new"},
+    ])
+    assert inbox.prune(date(2026, 12, 4)) == 2
+    assert [e["transcript"] for e in inbox.entries()] == ["new"]
+
+
+def test_done_on_empty_inbox_does_not_create_file(env):
+    assert not inbox.done("x")
+    assert not (store.personal_root() / inbox.INBOX).exists()
