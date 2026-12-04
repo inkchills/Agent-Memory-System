@@ -95,7 +95,23 @@ def test_run_verify_missing_tool():
 
 
 def test_run_verify_test_path_expands_home_only():
-    assert safety.run_verify("Test-Path ~") == "True"
+    assert safety.run_verify("Test-Path ~/") == "True"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows path forms")
+@pytest.mark.parametrize(
+    "arg",
+    [r"\??\UNC\host\share\x", r"\\?\C:\x", r"\\.\pipe\x", r"\foo", r"relative\path", r"C:\a*b"],
+)
+def test_test_path_rejects_non_allowlisted_forms(arg):
+    with pytest.raises(safety.VerifyRejected):
+        safety.parse_verify(f"Test-Path {arg}")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows path forms")
+@pytest.mark.parametrize("arg", [r"C:\Windows", r"~\x", "C:/Windows"])
+def test_test_path_accepts_allowlisted_forms(arg):
+    assert safety.parse_verify(f"Test-Path {arg}") == ["Test-Path", arg]
 
 
 def test_run_verify_ignores_cwd(tmp_path, monkeypatch):

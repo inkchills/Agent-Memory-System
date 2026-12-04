@@ -28,6 +28,9 @@ TIMEOUT_SECONDS = 5.0
 WINDOWS = os.name == "nt"
 WINDOWS_EXTS = (".exe", ".cmd", ".bat")
 SYSTEM32 = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
+TEST_PATH_WINDOWS_RE = re.compile(r"^(~[\\/]|[A-Za-z]:[\\/])")
+TEST_PATH_POSIX_RE = re.compile(r"^(~/|/)")
+TEST_PATH_FORBIDDEN = set("?*%")
 
 
 class VerifyRejected(Exception):
@@ -67,7 +70,9 @@ def scan_secrets(text: str) -> list[str]:
 
 
 def _safe_test_path(arg: str) -> bool:
-    return not (len(arg) >= 2 and arg[0] in "\\/" and arg[1] in "\\/") and "%" not in arg
+    if any(ch in TEST_PATH_FORBIDDEN for ch in arg):
+        return False
+    return bool((TEST_PATH_WINDOWS_RE if WINDOWS else TEST_PATH_POSIX_RE).match(arg))
 
 
 def parse_verify(cmd: str) -> list[str]:
