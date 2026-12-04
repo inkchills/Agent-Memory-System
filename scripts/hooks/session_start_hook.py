@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+"""Cursor sessionStart hook: inject the memory usage note and hot set."""
+import json
+import os
+import sys
+import traceback
+from datetime import datetime
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+
+def handle(payload: dict) -> dict:
+    from memlib import clock, hot, inbox
+
+    roots = payload.get("workspace_roots") or []
+    cwd = Path(roots[0]) if roots else Path.home()
+    today = clock.today()
+    for upkeep in (inbox.prune, inbox.prune_hook_state):
+        try:
+            upkeep(today)
+        except Exception:  # upkeep failures must not cost the session its hot set
+            _log_error("sessionStart")
+    try:
+        return {"additional_context": hot.render(cwd, today)}
+    except Exception:  # a broken card must not cost the session its usage note
+        _log_error("sessionStart")
+        return {"additional_context": hot.USAGE_NOTE.format(memctl=hot.memctl_path())}
+
+
+def _log_error(hook: str) -> None:
+    try:
+        root = Path(os.environ.get("MEMORY_HOME") or Path.home() / ".cursor" / "memory")
+        root.mkdir(parents=True, exist_ok=True)
+        record = {"ts": datetime.now().replace(microsecond=0).isoformat(), "hook": hook, "error": traceback.format_exc()}
+        with (root / "hook-errors.jsonl").open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
+def main() -> None:
+    try:
+        raw = sys.stdin.buffer.read().decode("utf-8", errors="replace")
+        out = handle(json.loads(raw or "{}"))
+    except Exception:  # a broken hook must never block the agent
+        _log_error("sessionStart")
+        out = {}
+    sys.stdout.write(json.dumps(out, ensure_ascii=True))
+
+
+if __name__ == "__main__":
+    main()
