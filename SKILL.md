@@ -1,11 +1,11 @@
 ---
 name: memory-system
-description: 维护分层长期记忆：从聊天记录提炼经验卡、校验发布、审核、审计和退役。Use when a message starts with "[memory]", when the user runs /memory-system review or /memory-system audit, or asks to remember, review, audit or retire memories (记住、记忆审核、记忆审计、退役记忆).
+description: 维护分层长期记忆：从聊天记录提炼经验卡、校验发布、审核、审计和退役。Use when a follow-up message starts with "[memory] 本轮对话", when the user runs /memory-system review or /memory-system audit, or asks to remember, review, audit or retire memories (记住、记忆审核、记忆审计、退役记忆).
 ---
 
 # 记忆系统维护
 
-日常检索不需要本 skill：按会话开始时注入的 `[memory]` 说明运行 `recall` 即可。本 skill 只用于写入和维护。
+日常检索不需要本 skill：会话开始时注入的 `[memory]` 使用说明不需要加载本 skill，按说明运行 `recall` 即可。本 skill 只用于写入和维护。
 
 ## 命令
 
@@ -24,13 +24,17 @@ $M = "$env:USERPROFILE\.cursor\skills\memory-system\scripts\memctl.py"
 | `python $M supersede <旧id> <新候选id>` | 用新卡替代旧卡 |
 | `python $M retire <id>` / `renew <id>` / `demote <id>` | 退役 / 续期 / 降置信度 |
 | `python $M pin <id>` / `unpin <id>` | 置顶进热门区 |
+| `python $M lint` | 发布前检查格式与冲突 |
+| `python $M hot` | 预览常驻上下文 |
 | `python $M audit [--mark-reviewed]` | 审计报告 / 记录一次审核完成 |
 | `python $M inbox list` / `inbox done <记录路径>` | 待提炼队列 |
+| `python $M inbox prune` | 清理过期的待提炼记录 |
+| `python $M init` | 初始化个人层（一次性） |
 | `python $M init --project` | 在当前项目根目录启用项目层 |
 
 ## 硬规则
 
-- 只能通过 memctl 修改记忆，不要直接编辑 `cards/`、`archive/` 或任何日志。
+- 只能通过 memctl 修改记忆，不要直接编辑 `cards/`、`candidates/`、`archive/` 或任何日志。
 - 证据摘录必须逐字复制自聊天记录或命令输出，`source` 写成 `transcript:<记录文件名>#L<行号>`。
 - 永远不写密钥、token、密码的值。指路卡只写路径。
 - 正文 1–5 句，写成"在 X 情况下做 Y，因为 Z"。事实卡正文不要重复 `value`。
@@ -75,7 +79,21 @@ evidence:
 在 PowerShell 中运行会输出中文的命令前，先设置 UTF8 输出编码，因为默认代码页会导致乱码。
 ```
 
-指路卡（location）额外字段：`path`、`kind`（secret / config / log / data / docs / tool）、`origin`（user-directed / agent-found）。
+指路卡（location）额外字段：`path`、`kind`（secret / config / log / data / docs / tool）、`origin`（user-directed / agent-found）。`publish --auto` 要求 `path` 当场存在。
+
+```yaml
+id: location-debug-logs
+type: location
+scope: global
+subject: logs.debug-dir
+triggers: [日志, log, debug]
+path: 'E:\debug\bin'
+kind: log
+origin: user-directed
+evidence:
+  - source: transcript:<uuid>.jsonl#L3
+    excerpt: "<逐字摘录>"
+```
 
 事实卡（fact）额外字段：
 
@@ -87,10 +105,13 @@ verify:
 ```
 
 事实卡的 `value` 必须是先实际运行 `verify.cmd` 得到的第一行输出。
+- `Test-Path` 的值是 `True`/`False`；`port` 的值是 `open`/`closed`。
+- 在 PowerShell 里用 `where.exe <名字>` 取值，但卡片里写 `where <名字>`。
+- 若 `publish --auto` 报 `verify output '…' does not equal value`，把报错里引号中的输出改作 value 后重新提交（先 `reject` 旧候选，再用新 id `candidate add`）。
 
 ## 流程一：即时提炼（消息以 `[memory]` 开头）
 
-1. 读取消息给出的聊天记录文件中信号对应的行（每行一个 JSON；用户发言在 `<user_query>` 中）。
+1. 读取消息给出的聊天记录文件（每行一个 JSON；用户发言在 `<user_query>` 中）。信号摘要里的 `L<数字>` 就是行号（从 1 开始计数），据此找到对应 `<user_query>` 所在行，并用于 evidence 的 `#L<行号>`。
 2. 逐条按"写入门控"判断；不值得记的直接跳过。
 3. 每张卡写到临时文件 `$env:TEMP\memory-<id>.md`，运行 `candidate add`。
 4. 指路卡、带 verify 的事实卡：运行 `publish --auto <id>`；失败则保留为候选，并记下失败原因。
@@ -103,7 +124,7 @@ verify:
 
 1. 运行 `audit`。先列出"自上次审核以来自动发布"的卡，问用户是否撤销（撤销 = `retire`）。
 2. 运行 `inbox list`，逐个读取记录，按流程一第 2–3 步产出候选卡；每条处理完运行 `inbox done <路径>`。
-3. 对每张候选卡展示：一句话摘要、证据摘录、冲突提示。用 AskQuestion 让用户选：发布 / 修改后发布 / 拒绝。有冲突时用 `supersede`，拒绝时用 `reject --reason`。
+3. 对每张候选卡展示：一句话摘要、证据摘录、冲突提示。用 AskQuestion 让用户选：发布 / 修改后发布 / 拒绝。有冲突时用 `supersede`，拒绝时用 `reject --reason`。"修改后发布" = `reject` 原候选（理由写"按用户修改重写"），再用新 id `candidate add` 改好的卡并发布。
 4. 对"待复核""已到复核期"的卡，问用户：仍然正确（`renew`）/ 需要修改（写新卡后 `supersede`）/ 不再可靠（`demote`）/ 退役（`retire`）。
 5. 全部处理完后运行 `audit --mark-reviewed`。
 
