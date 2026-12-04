@@ -79,17 +79,34 @@ def retrieval(cases: list[dict], cwd: Path, today: date, k: int = recall.DEFAULT
 def wrong_memory(cwd: Path, now: datetime, window_days: int = WINDOW_DAYS) -> dict:
     since = now - timedelta(days=window_days)
     first_hit: dict[str, datetime] = {}
-    for card_id, ts in recall._read_usage():
-        if since <= ts <= now and (card_id not in first_hit or ts < first_hit[card_id]):
-            first_hit[card_id] = ts
+    roots = [layer.root for layer in store.layers(cwd)]
+    for usage in recall.read_usage():
+        if not since <= usage.ts <= now:
+            continue
+        if usage.id not in first_hit or usage.ts < first_hit[usage.id]:
+            first_hit[usage.id] = usage.ts
+        if usage.project:
+            root = Path(usage.project) / ".cursor" / "memory"
+            if (root / "audit.jsonl").is_file():
+                roots.append(root)
     bad = set()
-    for layer in store.layers(cwd):
-        for entry in store.read_log(layer.root, "audit.jsonl"):
+    for root in _unique_paths(roots):
+        for entry in store.read_log(root, "audit.jsonl"):
             card_id, ts = entry.get("id"), events.timestamp(entry)
             if entry.get("action") in BAD_ACTIONS and card_id in first_hit and ts and first_hit[card_id] <= ts <= now:
                 bad.add(card_id)
     return {"window_days": window_days, "hit_cards": len(first_hit), "bad_cards": len(bad),
             "rate": _ratio(len(bad), len(first_hit)), "bad": sorted(bad)}
+
+
+def _unique_paths(paths: list[Path]) -> list[Path]:
+    seen, result = set(), []
+    for path in paths:
+        key = path.resolve()
+        if key not in seen:
+            seen.add(key)
+            result.append(path)
+    return result
 
 
 def _week_label(day: date) -> str:

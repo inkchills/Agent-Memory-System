@@ -6,6 +6,7 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from typing import NamedTuple
 
 from . import cards as C
 from . import store
@@ -66,7 +67,13 @@ def _score(card: C.Card, keywords: list[str]) -> int:
     return score
 
 
-def _read_usage() -> list[tuple[str, datetime]]:
+class Usage(NamedTuple):
+    id: str
+    ts: datetime
+    project: str | None
+
+
+def read_usage() -> list[Usage]:
     entries = []
     for entry in store.read_log(store.personal_root(), USAGE_LOG):
         try:
@@ -74,16 +81,17 @@ def _read_usage() -> list[tuple[str, datetime]]:
             card_id = str(entry["id"])
         except (KeyError, TypeError, ValueError):
             continue
+        project = entry.get("project")
         if ts.tzinfo is None:
-            entries.append((card_id, ts))
+            entries.append(Usage(card_id, ts, project if isinstance(project, str) and project else None))
     return entries
 
 
 def usage_counts(since: datetime) -> Counter:
     counts: Counter = Counter()
-    for card_id, ts in _read_usage():
-        if ts >= since:
-            counts[card_id] += 1
+    for usage in read_usage():
+        if usage.ts >= since:
+            counts[usage.id] += 1
     return counts
 
 
@@ -93,9 +101,9 @@ def hit_ids_since(since: datetime) -> set[str]:
 
 def _last_hits() -> dict[str, datetime]:
     last: dict[str, datetime] = {}
-    for card_id, ts in _read_usage():
-        if card_id not in last or ts > last[card_id]:
-            last[card_id] = ts
+    for usage in read_usage():
+        if usage.id not in last or usage.ts > last[usage.id]:
+            last[usage.id] = usage.ts
     return last
 
 

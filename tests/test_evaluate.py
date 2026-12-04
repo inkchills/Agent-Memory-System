@@ -264,6 +264,30 @@ def test_wrong_memory(env):
     assert result["bad"] == ["card-a", "card-d"]
 
 
+def test_wrong_memory_reads_audit_of_every_project_in_usage(env):
+    alpha, beta = env.tmp / "alpha", env.tmp / "beta"
+    _log(env.personal, recall.USAGE_LOG, [
+        {"ts": "2026-11-20T10:00:00", "id": "card-a", "layer": "project", "project": str(alpha)},
+        {"ts": "2026-11-21T10:00:00", "id": "card-b", "layer": "project", "project": str(beta)},
+        {"ts": "2026-11-22T10:00:00", "id": "card-c", "layer": "project", "project": str(env.tmp / "gone")},
+        {"ts": "2026-11-23T10:00:00", "id": "card-d", "layer": "personal", "project": None},
+    ])
+    _log(alpha / ".cursor" / "memory", "audit.jsonl", [{"ts": "2026-11-25T09:00:00", "action": "flag", "id": "card-a"}])
+    _log(beta / ".cursor" / "memory", "audit.jsonl", [{"ts": "2026-11-25T09:00:00", "action": "retired", "id": "card-b"}])
+    result = evaluate.wrong_memory(env.project, NOW)
+    assert (result["hit_cards"], result["bad"]) == (4, ["card-a", "card-b"])
+
+
+def test_read_usage_is_public(env):
+    _log(env.personal, recall.USAGE_LOG, [
+        {"ts": "2026-11-20T10:00:00", "id": "card-a", "project": "P"},
+        {"ts": "2026-11-21T10:00:00", "id": "card-b"},
+        {"ts": "2026-11-21T10:00:00+08:00", "id": "card-c"},
+    ])
+    assert [(u.id, u.ts, u.project) for u in recall.read_usage()] == [
+        ("card-a", datetime(2026, 11, 20, 10), "P"), ("card-b", datetime(2026, 11, 21, 10), None)]
+
+
 def test_wrong_memory_ignores_audit_after_now(env):
     _log(env.personal, recall.USAGE_LOG, [{"ts": "2026-11-20T10:00:00", "id": "card-a"}])
     _log(env.personal, "audit.jsonl", [{"ts": "2026-12-05T09:00:00", "action": "flag", "id": "card-a"}])
