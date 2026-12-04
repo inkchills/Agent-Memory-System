@@ -100,21 +100,21 @@ evidence:
 ```yaml
 value: "v20.19.5"
 verify:
-  cmd: "node --version"   # 只允许：<工具> --version|-v|version、where/which <名字>、git config --get <键>、Test-Path <~\开头或带盘符的绝对路径，不含 ? * %>、port <端口>
-  expect: "^v20\\."
+  cmd: 'node --version'   # 只允许：<工具> --version|-v|version、where/which <名字>、git config --get <键>、Test-Path <~\开头或带盘符的绝对路径，不含 ? * %>、port <端口>
+  expect: '^v20\.'
 ```
 
 事实卡的 `value` 必须是先实际运行 `verify.cmd` 得到的第一行输出。
 - `Test-Path` 的值是 `True`/`False`；`port` 的值是 `open`/`closed`。
 - 在 PowerShell 里用 `where.exe <名字>` 取值，但卡片里写 `where <名字>`。
-- 路径类 value 用单引号包住、反斜杠不要加倍（如 `'C:\Program Files\nodejs\node.exe'`）；不要用双引号，双引号里的 `\n` 等会被当成转义。
+- 任何含反斜杠的值（路径类 value、`verify.cmd`、`verify.expect` 等）都用单引号包住、反斜杠不要加倍（如 `'C:\Program Files\nodejs\node.exe'`、`'Test-Path C:\keys\a.env'`）；不要用双引号，双引号里的 `\n` 等会被当成转义。
 - 若 `publish --auto` 报 `verify output '…' does not equal value`，把报错里引号中的输出改作 value 后重新提交（先 `reject` 旧候选，再用新 id `candidate add`；只改 value、正文不变也可以）。报错里引号中的输出是 Python repr，里面的 `\\` 要还原成单个 `\` 再写入。
 
 ## 流程一：即时提炼（消息以 `[memory]` 开头）
 
 1. 读取消息给出的聊天记录文件（每行一个 JSON；用户发言在 `<user_query>` 中）。信号摘要里的 `L<数字>` 就是行号（从 1 开始计数），据此找到对应 `<user_query>` 所在行，并用于 evidence 的 `#L<行号>`。
 2. 逐条按"写入门控"判断；不值得记的直接跳过。
-3. 每张卡写到临时文件 `$env:TEMP\memory-<id>.md`，运行 `candidate add`。
+3. 每张卡用文件编辑工具写到临时文件 `$env:TEMP\memory-<id>.md`（UTF-8；不要用 PowerShell 的 `>` 或 `Out-File`，它们会写成 UTF-16），再运行 `candidate add`。
 4. 指路卡、带 verify 的事实卡：运行 `publish --auto <id>`；失败则保留为候选，并记下失败原因。
 5. 其他类型保持候选，不要发布。
 6. 用 1–3 句话告诉用户：自动发布了哪些、留了哪些候选。都不值得记时只回复"无需记忆"。
