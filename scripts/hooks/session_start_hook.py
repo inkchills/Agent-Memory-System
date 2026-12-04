@@ -9,6 +9,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+SKILL_DIR = Path(__file__).resolve().parents[2]
+PYYAML_HINT = f"missing dependency PyYAML: run python -m pip install -r {SKILL_DIR / 'requirements.txt'}"
+
 
 def handle(payload: dict) -> dict:
     from memlib import clock, hot, inbox
@@ -32,7 +35,11 @@ def _log_error(hook: str) -> None:
     try:
         root = Path(os.environ.get("MEMORY_HOME") or Path.home() / ".cursor" / "memory")
         root.mkdir(parents=True, exist_ok=True)
-        record = {"ts": datetime.now().replace(microsecond=0).isoformat(), "hook": hook, "error": traceback.format_exc()}
+        error = traceback.format_exc()
+        exc = sys.exc_info()[1]
+        if isinstance(exc, ModuleNotFoundError) and exc.name == "yaml":
+            error = f"{PYYAML_HINT}\n{error}"
+        record = {"ts": datetime.now().replace(microsecond=0).isoformat(), "hook": hook, "error": error}
         with (root / "hook-errors.jsonl").open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(record, ensure_ascii=False) + "\n")
     except Exception:

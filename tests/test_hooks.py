@@ -111,7 +111,86 @@ def test_stop_tolerates_corrupt_state(env, state):
     assert out["followup_message"].startswith("[memory]")
     saved = json.loads((env.personal / "hook-state.json").read_text(encoding="utf-8"))
     assert saved["c1"]["pending"] is True and "ts" in saved["c1"]
-    assert not (env.personal / "hook-state.json.tmp").exists()
+    assert list(env.personal.glob("*.tmp")) == []
+
+
+def test_stop_keeps_followup_when_state_save_fails(env, monkeypatch):
+    def locked(src, dst):
+        raise PermissionError("hook-state.json is locked")
+
+    monkeypatch.setattr(inbox.os, "replace", locked)
+    monkeypatch.setattr(inbox.time, "sleep", lambda seconds: None)
+    transcript = env.tmp / "t.jsonl"
+    write_transcript(transcript, [("user", "记住：日志在 C:\\logs 下面")])
+    out = load_hook("stop_hook").handle(payload(transcript, env))
+    assert out["followup_message"].startswith("[memory]")
+    assert "hook-state.json is locked" in (env.personal / "hook-errors.jsonl").read_text(encoding="utf-8")
+    assert list(env.personal.glob("*.tmp")) == []
+
+
+def _start_followup(hook, env, transcript):
+    turns = [("user", "PowerShell 乱码怎么办"), ("assistant", "先设 UTF8"),
+             ("user", "记住：先设 UTF8"), ("assistant", "好的")]
+    write_transcript(transcript, turns)
+    out = hook.handle(payload(transcript, env))
+    assert out["followup_message"].startswith("[memory]")
+    return turns + [("user", out["followup_message"])]
+
+
+def test_completed_followup_reply_does_not_retrigger(env):
+    hook = load_hook("stop_hook")
+    transcript = env.tmp / "t.jsonl"
+    turns = _start_followup(hook, env, transcript)
+    write_transcript(transcript, turns + [("assistant", "无需记忆。日志在哪个目录不确定，先不记。")])
+    assert hook.handle(payload(transcript, env)) == {}
+    assert inbox.load_hook_state()["c1"]["pending"] is False
+
+
+def test_new_signal_after_aborted_followup_triggers(env):
+    hook = load_hook("stop_hook")
+    transcript = env.tmp / "t.jsonl"
+    turns = _start_followup(hook, env, transcript) + [("assistant", "正在写候选卡")]
+    write_transcript(transcript, turns)
+    assert hook.handle({**payload(transcript, env), "status": "aborted"}) == {}
+    assert inbox.load_hook_state()["c1"]["pending"] is True
+
+    turns += [("user", "记住：日志在 E:\\debug\\bin"), ("assistant", "好")]
+    write_transcript(transcript, turns)
+    out = hook.handle(payload(transcript, env))
+    assert out["followup_message"].startswith("[memory]")
+    assert f"remember@L{len(turns) - 1}" in out["followup_message"]
+
+
+def test_correction_after_aborted_followup_flags_cards(env):
+    hook = load_hook("stop_hook")
+    personal = store.get_layer("personal", env.project)
+    transcript = env.tmp / "t.jsonl"
+    turns = _start_followup(hook, env, transcript) + [("assistant", "正在写候选卡")]
+    write_transcript(transcript, turns)
+    assert hook.handle({**payload(transcript, env), "status": "aborted"}) == {}
+
+    card = put_card(personal)
+    recall.record_usage([recall.Hit(card, personal, 1)])
+    write_transcript(transcript, turns + [("user", "不对，还是乱码"), ("assistant", "抱歉")])
+    out = hook.handle(payload(transcript, env))
+    assert "followup_message" in out
+    assert store.find_card(personal, card.id, "cards").meta["needs_review"] is True
+
+
+@pytest.mark.parametrize("name", ["stop_hook", "session_start_hook"])
+def test_hook_reports_missing_pyyaml(env, name):
+    skill = env.tmp / "skill"
+    scripts = skill / "scripts"
+    (scripts / "hooks").mkdir(parents=True)
+    (scripts / "memlib").mkdir()
+    (scripts / "memlib" / "__init__.py").write_text(
+        "raise ModuleNotFoundError(\"No module named 'yaml'\", name='yaml')\n", encoding="utf-8")
+    shutil.copy(HOOKS / f"{name}.py", scripts / "hooks")
+    result = subprocess.run([sys.executable, str(scripts / "hooks" / f"{name}.py")], input=b"{}", capture_output=True)
+    assert result.returncode == 0 and result.stdout == b"{}"
+    lines = (env.personal / "hook-errors.jsonl").read_text(encoding="utf-8").splitlines()
+    error = json.loads(lines[-1])["error"]
+    assert error.startswith(f"missing dependency PyYAML: run python -m pip install -r {skill / 'requirements.txt'}")
 
 
 def test_session_start_prunes_stale_hook_state(env):

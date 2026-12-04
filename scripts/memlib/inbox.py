@@ -1,8 +1,10 @@
 """Queue of transcripts awaiting batch distillation (personal layer only)."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import time
 from datetime import date, datetime, timedelta
 
 from . import clock, store
@@ -10,6 +12,8 @@ from . import clock, store
 INBOX = "inbox.jsonl"
 HOOK_STATE = "hook-state.json"
 RETENTION_DAYS = 30
+REPLACE_RETRIES = 3
+REPLACE_DELAY = 0.05
 
 
 def entries() -> list[dict]:
@@ -62,9 +66,21 @@ def load_hook_state() -> dict:
 def save_hook_state(state: dict) -> None:
     root = store.personal_root()
     root.mkdir(parents=True, exist_ok=True)
-    tmp = root / f"{HOOK_STATE}.tmp"
-    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
-    os.replace(tmp, root / HOOK_STATE)
+    tmp = root / f"{HOOK_STATE}.{os.getpid()}.tmp"
+    try:
+        tmp.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
+        for attempt in range(REPLACE_RETRIES + 1):
+            try:
+                os.replace(tmp, root / HOOK_STATE)
+                return
+            except PermissionError:  # Windows: another hook process holds hook-state.json open
+                if attempt == REPLACE_RETRIES:
+                    raise
+                time.sleep(REPLACE_DELAY)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
+        raise
 
 
 def prune_hook_state(today: date) -> int:

@@ -14,7 +14,8 @@ from . import cards as C
 from . import clock
 
 SUBDIRS = ("cards", "candidates", "archive")
-GIT_IGNORED = ("usage.jsonl", "inbox.jsonl", "hook-state.json", "hook-state.json.tmp", "hook-errors.jsonl")
+GIT_IGNORED = ("usage.jsonl", "inbox.jsonl", "hook-state.json", "hook-state.json.tmp", "hook-state.json.*.tmp",
+               "hook-errors.jsonl")
 
 
 class StoreError(Exception):

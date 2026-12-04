@@ -9,7 +9,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-SKILL_PATH = Path(__file__).resolve().parents[2] / "SKILL.md"
+SKILL_DIR = Path(__file__).resolve().parents[2]
+SKILL_PATH = SKILL_DIR / "SKILL.md"
+PYYAML_HINT = f"missing dependency PyYAML: run python -m pip install -r {SKILL_DIR / 'requirements.txt'}"
 FOLLOWUP = (
     "[memory] 本轮对话里有可能值得长期记住的内容（信号：{summary}；聊天记录：{transcript}）。"
     "请读取 {skill}，按其中“即时提炼”一节处理：只写候选卡；符合自动通道的指路卡、事实卡用 publish --auto 发布；"
@@ -35,31 +37,59 @@ def handle(payload: dict) -> dict:
     last_line = last_line if isinstance(last_line, int) else 0
     turns = signals.read_turns(Path(transcript))
     fresh = [t for t in turns if t.line > last_line]
+    if entry.get("pending", False):
+        fresh = _after_last_followup(fresh, signals)
     pending = False
     response: dict = {}
-    if not entry.get("pending", False):
-        found = signals.detect(fresh)
-        if found.hits.get("correction"):
-            st = Path(transcript).stat()
-            started = datetime.fromtimestamp(getattr(st, "st_birthtime", st.st_ctime)).replace(microsecond=0)
-            lifecycle.flag_review(recall.hit_ids_since(started), cwd, f"user correction in {conversation}")
-        if found.should_distill:
-            pending = True
-            response = {"followup_message": FOLLOWUP.format(summary=found.summary(), transcript=transcript, skill=SKILL_PATH)}
-        else:
-            overall = signals.detect(turns)
-            if overall.user_turns >= signals.MIN_TURNS_TO_QUEUE:
-                inbox.add(transcript, conversation, overall.summary())
+    found = signals.detect(_without_followups(fresh, signals))
+    if found.hits.get("correction"):
+        st = Path(transcript).stat()
+        started = datetime.fromtimestamp(getattr(st, "st_birthtime", st.st_ctime)).replace(microsecond=0)
+        lifecycle.flag_review(recall.hit_ids_since(started), cwd, f"user correction in {conversation}")
+    if found.should_distill:
+        pending = True
+        response = {"followup_message": FOLLOWUP.format(summary=found.summary(), transcript=transcript, skill=SKILL_PATH)}
+    else:
+        overall = signals.detect(_without_followups(turns, signals))
+        if overall.user_turns >= signals.MIN_TURNS_TO_QUEUE:
+            inbox.add(transcript, conversation, overall.summary())
     state[conversation] = {"last_line": max((t.line for t in turns), default=last_line), "pending": pending, "ts": clock.now_iso()}
-    inbox.save_hook_state(state)
+    try:
+        inbox.save_hook_state(state)
+    except Exception:  # losing the state costs at most a repeated follow-up; losing the response loses the memory
+        _log_error("stop")
     return response
+
+
+def _after_last_followup(turns: list, signals) -> list:
+    """Turns after the last recorded follow-up; all of them if the follow-up never got recorded."""
+    marks = [i for i, turn in enumerate(turns) if signals.is_memory_followup(turn)]
+    return turns[marks[-1]:] if marks else turns
+
+
+def _without_followups(turns: list, signals) -> list:
+    """Drop follow-up turns and the assistant replies to them."""
+    kept, replying = [], False
+    for turn in turns:
+        if signals.is_memory_followup(turn):
+            replying = True
+        elif turn.role == "user":
+            replying = False
+            kept.append(turn)
+        elif not replying:
+            kept.append(turn)
+    return kept
 
 
 def _log_error(hook: str) -> None:
     try:
         root = Path(os.environ.get("MEMORY_HOME") or Path.home() / ".cursor" / "memory")
         root.mkdir(parents=True, exist_ok=True)
-        record = {"ts": datetime.now().replace(microsecond=0).isoformat(), "hook": hook, "error": traceback.format_exc()}
+        error = traceback.format_exc()
+        exc = sys.exc_info()[1]
+        if isinstance(exc, ModuleNotFoundError) and exc.name == "yaml":
+            error = f"{PYYAML_HINT}\n{error}"
+        record = {"ts": datetime.now().replace(microsecond=0).isoformat(), "hook": hook, "error": error}
         with (root / "hook-errors.jsonl").open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(record, ensure_ascii=False) + "\n")
     except Exception:

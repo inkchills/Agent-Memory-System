@@ -137,7 +137,8 @@ def test_init_layer_with_git_ignores_logs_and_state(env, monkeypatch):
     root = env.tmp / "fresh"
     store.init_layer(root, git=True)
     ignored = (root / ".gitignore").read_text(encoding="utf-8").split()
-    assert ignored == ["usage.jsonl", "inbox.jsonl", "hook-state.json", "hook-state.json.tmp", "hook-errors.jsonl"]
+    assert ignored == ["usage.jsonl", "inbox.jsonl", "hook-state.json", "hook-state.json.tmp",
+                       "hook-state.json.*.tmp", "hook-errors.jsonl"]
 
 
 def test_init_layer_keeps_existing_gitignore(env, monkeypatch):

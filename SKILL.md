@@ -7,13 +7,22 @@ description: 维护分层长期记忆：从聊天记录提炼经验卡、校验�
 
 日常检索不需要本 skill：会话开始时注入的 `[memory]` 使用说明不需要加载本 skill，按说明运行 `recall` 即可。本 skill 只用于写入和维护。
 
-## 命令
-
 先定义（PowerShell）：
 
 ```powershell
 $M = "$env:USERPROFILE\.cursor\skills\memory-system\scripts\memctl.py"
 ```
+
+## 安装
+
+需要 Python ≥ 3.11 和 PyYAML（hook 报 `missing dependency PyYAML` 就是缺这一步）。一次性执行：
+
+```powershell
+python -m pip install -r "$env:USERPROFILE\.cursor\skills\memory-system\requirements.txt"
+python $M init
+```
+
+## 命令
 
 | 命令 | 用途 |
 |---|---|

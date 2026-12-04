@@ -1,0 +1,2 @@
+# Runtime dependency of scripts/memlib and the hooks. pytest is dev-only (tests), not listed here.
+PyYAML>=6.0
