@@ -91,6 +91,10 @@
   keywords: [timeout, 挂起]
   path: docs/notes.md
   expect: []
+# Known weakness, kept on purpose: no path, so only proc-pip-mirror's body ("经常超时") matches, a single +1.
+- task: docs 下的笔记提到超时
+  keywords: [timeout, 超时]
+  expect: []
 # Probes: each of the following is reachable through exactly one scoring route.
 - task: 换成清华的 PyPI 源（只能靠正文命中）
   keywords: [清华, pypi]

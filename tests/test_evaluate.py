@@ -32,11 +32,11 @@ ONLY_VIA = (
 )
 
 
-def _copy_corpus(root: Path) -> Path:
-    """Copy only the cards and cases, never runtime logs or baselines left in tests/eval."""
+def _copy_corpus(root: Path, source: Path = EVAL) -> Path:
+    """Copy only the cards and cases, never runtime logs or baselines left in the source."""
     for sub in CARD_DIRS:
-        shutil.copytree(EVAL / sub, root / sub)
-    shutil.copy(EVAL / "cases.yaml", root / "cases.yaml")
+        shutil.copytree(source / sub, root / sub)
+    shutil.copy(source / "cases.yaml", root / "cases.yaml")
     return root
 
 
@@ -114,32 +114,70 @@ def test_retrieval_probes_each_scoring_route(corpus):
         assert cases[task]["expect"][0] in _ranked(corpus, cases[task]), task
 
 
-def test_retrieval_misses_and_false_hits_snapshot(corpus):
-    # Pinned on purpose: when recall improves or regresses, update this list deliberately.
-    result = evaluate.retrieval(evaluate.load_cases(corpus / "cases.yaml"), corpus / "project", TODAY)
+# Rank of the first expected id for every positive case (None = not in the top k).
+EXPECTED_RANKS = {
+    "PowerShell 打印中文出现乱码": 1,
+    "终端里中文显示成问号，想设 UTF-8": 1,
+    "用 && 串两条命令时报语法错误": 1,
+    "调 OpenAI 接口需要 key": 1,
+    "找 Claude 的 API 密钥放在哪": 1,
+    "排查问题要看调试日志": 1,
+    "确认本机 node 是哪个版本": 1,
+    "找 Python 解释器装在哪": 1,
+    "新功能能不能用 3.12 的语法": 1,
+    "pip install 卡住很慢": 1,
+    "激活 venv 提示禁止运行脚本": 1,
+    "在这个项目里跑单元测试": 1,
+    "要不要换成 Postgres": 1,
+    "修改服务端口配置": 1,
+    "给 src/api 的客户端加请求": 1,
+    "上游接口偶尔卡死": 1,
+    "项目里该怎么打日志": 1,
+    "写 commit message": 1,
+    "回复用户用什么语言": 1,
+    "功能分支怎么合并回主干": 1,
+    "数据存在哪种存储里": 1,
+    "测试里和日期有关的断言时好时坏": 1,
+    "终端输出全是方块字符（只有同义词，关键词检索预期会漏）": None,
+    "换成清华的 PyPI 源（只能靠正文命中）": 1,
+    "脚本要求 v20.19 以上（只能靠 value 命中）": 1,
+    "转视频要用 ffmpeg（只能靠 path 命中）": 1,
+    "git 的工作流约定（只能靠 subject 命中）": 1,
+    "项目依赖 node.js 运行时（只能靠触发词子串命中）": 1,
+    "讨论迁移到 PostgreSQL（只能靠触发词子串命中）": 1,
+    "用 poetry 还是 venv 建环境（只有第二个关键词命中）": 1,
+}
+
+
+def test_retrieval_misses_false_hits_and_ranks_snapshot(corpus):
+    # Pinned on purpose: when recall improves or regresses, update these deliberately.
+    cases = evaluate.load_cases(corpus / "cases.yaml")
+    result = evaluate.retrieval(cases, corpus / "project", TODAY)
     assert sorted(result["misses"]) == ["终端输出全是方块字符（只有同义词，关键词检索预期会漏）"]
-    assert sorted(result["false_hits"]) == []
+    # Documents the known weakness that a single +1 body match returns a card ("经常超时" in proc-pip-mirror).
+    # A future minimum-score change must update this and the body/value/path-only probes together.
+    assert sorted(result["false_hits"]) == ["docs 下的笔记提到超时"]
+    assert result["false_recall"] == pytest.approx(1 / 7)
+    ranks = {}
+    for case in cases:
+        if case["expect"]:
+            ids = _ranked(corpus, case)
+            ranks[case["task"]] = next((i for i, card_id in enumerate(ids, 1) if card_id in case["expect"]), None)
+    assert ranks == EXPECTED_RANKS
 
 
 def test_corpus_tests_ignore_runtime_files_in_source(tmp_path, monkeypatch):
-    planted = []
-    for name, text in (("eval-baseline.json", json.dumps({"retrieval": {"hit_at_1": 0.0}})),
-                       (recall.USAGE_LOG, json.dumps({"ts": "2026-12-03T10:00:00", "id": "pref-reply-chinese"}) + "\n")):
-        path = EVAL / "personal" / name
-        if not path.exists():
-            path.write_text(text, encoding="utf-8")
-            planted.append(path)
-    try:
-        root = _copy_corpus(tmp_path / "eval")
-        assert not (root / "personal" / "eval-baseline.json").exists()
-        assert not (root / "personal" / recall.USAGE_LOG).exists()
-        monkeypatch.setenv("MEMORY_HOME", str(root / "personal"))
-        test_retrieval_meets_regression_thresholds(root)
-        test_retrieval_misses_and_false_hits_snapshot(root)
-        test_retrieval_probes_each_scoring_route(root)
-    finally:
-        for path in planted:
-            path.unlink()
+    source = _copy_corpus(tmp_path / "source")
+    (source / "personal" / "eval-baseline.json").write_text(json.dumps({"retrieval": {"hit_at_1": 0.0}}), encoding="utf-8")
+    (source / "personal" / recall.USAGE_LOG).write_text(
+        json.dumps({"ts": "2026-12-03T10:00:00", "id": "loc-openai-key"}) + "\n", encoding="utf-8")
+    root = _copy_corpus(tmp_path / "eval", source=source)
+    assert not (root / "personal" / "eval-baseline.json").exists()
+    assert not (root / "personal" / recall.USAGE_LOG).exists()
+    monkeypatch.setenv("MEMORY_HOME", str(root / "personal"))
+    test_retrieval_meets_regression_thresholds(root)
+    test_retrieval_misses_false_hits_and_ranks_snapshot(root)
+    test_retrieval_probes_each_scoring_route(root)
 
 
 def test_retrieval_does_not_write_usage(corpus):
