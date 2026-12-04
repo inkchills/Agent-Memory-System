@@ -1,3 +1,5 @@
+import subprocess
+
 import pytest
 
 from factory import card_text
@@ -41,6 +43,52 @@ def test_list_cards_collects_broken_files(env):
     errors = []
     assert store.list_cards(layer, errors=errors) == []
     assert errors and "broken.md" in errors[0]
+
+
+def test_list_cards_collects_non_utf8_files(env):
+    layer = store.get_layer("personal", env.project)
+    (layer.dir("cards") / "gbk.md").write_bytes("中文".encode("gbk"))
+    errors = []
+    assert store.list_cards(layer, errors=errors) == []
+    assert errors and "gbk.md" in errors[0]
+
+
+def _fake_run(returncode=0, stdout="", stderr=""):
+    def run(args, **kwargs):
+        return subprocess.CompletedProcess(args, returncode, stdout, stderr)
+    return run
+
+
+def _git_layer(env):
+    layer = store.get_layer("personal", env.project)
+    (layer.root / ".git").mkdir()
+    return layer
+
+
+def test_git_commit_warns_on_failure(env, monkeypatch, capsys):
+    monkeypatch.setattr(store.subprocess, "run", _fake_run(1, stderr="fatal: boom\nmore"))
+    layer = _git_layer(env)
+    store.git_commit(layer, "msg")
+    err = capsys.readouterr().err
+    assert err.strip() == f"warning: git commit failed in {layer.root}: fatal: boom"
+
+
+def test_git_commit_nothing_to_commit_is_silent(env, monkeypatch, capsys):
+    monkeypatch.setattr(store.subprocess, "run", _fake_run(1, stdout="nothing to commit, working tree clean"))
+    store.git_commit(_git_layer(env), "msg")
+    assert capsys.readouterr().err == ""
+
+
+def test_missing_git_only_warns(env, monkeypatch, capsys):
+    def run(args, **kwargs):
+        raise FileNotFoundError("git")
+    monkeypatch.setattr(store.subprocess, "run", run)
+    root = env.tmp / "fresh"
+    store.init_layer(root, git=True)
+    assert f"warning: git not found; {root} is not versioned" in capsys.readouterr().err
+    layer = _git_layer(env)
+    store.git_commit(layer, "msg")
+    assert f"warning: git not found; {layer.root} is not versioned" in capsys.readouterr().err
 
 
 def test_logs_append_read_write(env):

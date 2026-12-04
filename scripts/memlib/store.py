@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -64,7 +65,10 @@ def init_layer(root: Path, git: bool) -> None:
     for sub in SUBDIRS:
         (root / sub).mkdir(parents=True, exist_ok=True)
     if git and not (root / ".git").exists():
-        subprocess.run(["git", "init", "-q", str(root)], check=False)
+        try:
+            subprocess.run(["git", "init", "-q", str(root)], check=False)
+        except FileNotFoundError:
+            print(f"warning: git not found; {root} is not versioned", file=sys.stderr)
 
 
 def list_cards(layer: Layer, sub: str = "cards", errors: list[str] | None = None) -> list[C.Card]:
@@ -75,7 +79,7 @@ def list_cards(layer: Layer, sub: str = "cards", errors: list[str] | None = None
     for path in sorted(directory.glob("*.md")):
         try:
             result.append(C.load(path))
-        except (C.CardError, yaml.YAMLError) as exc:
+        except (C.CardError, yaml.YAMLError, UnicodeDecodeError) as exc:
             if errors is not None:
                 errors.append(f"{path.name}: {exc}")
     return result
@@ -137,5 +141,16 @@ def audit(layer: Layer, action: str, card_id: str, **extra) -> None:
 def git_commit(layer: Layer, message: str) -> None:
     if not (layer.root / ".git").exists():
         return
-    subprocess.run(["git", "-C", str(layer.root), "add", "-A"], capture_output=True, check=False)
-    subprocess.run(["git", "-C", str(layer.root), "commit", "-q", "-m", message], capture_output=True, check=False)
+    try:
+        subprocess.run(["git", "-C", str(layer.root), "add", "-A"], capture_output=True, check=False)
+        result = subprocess.run(
+            ["git", "-C", str(layer.root), "commit", "-q", "-m", message],
+            capture_output=True, check=False, text=True, encoding="utf-8", errors="replace",
+        )
+    except FileNotFoundError:
+        print(f"warning: git not found; {layer.root} is not versioned", file=sys.stderr)
+        return
+    output = (result.stdout or "") + (result.stderr or "")
+    if result.returncode != 0 and "nothing to commit" not in output:
+        first = output.strip().splitlines()[0] if output.strip() else ""
+        print(f"warning: git commit failed in {layer.root}: {first}", file=sys.stderr)
