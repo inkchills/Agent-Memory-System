@@ -154,7 +154,8 @@ def test_retrieval_misses_false_hits_and_ranks_snapshot(corpus):
     cases = evaluate.load_cases(corpus / "cases.yaml")
     result = evaluate.retrieval(cases, corpus / "project", TODAY)
     assert sorted(result["misses"]) == ["终端输出全是方块字符（只有同义词，关键词检索预期会漏）"]
-    # Documents the known weakness that a single +1 body match returns a card ("经常超时" in proc-pip-mirror).
+    # Documents the known weakness that a single +1 body match returns a card: with the docs path the
+    # src/api/** card is excluded, and proc-pip-mirror comes back with score 1 via "经常超时" in its body.
     # A future minimum-score change must update this and the body/value/path-only probes together.
     assert sorted(result["false_hits"]) == ["docs 下的笔记提到超时"]
     assert result["false_recall"] == pytest.approx(1 / 7)
@@ -166,7 +167,7 @@ def test_retrieval_misses_false_hits_and_ranks_snapshot(corpus):
     assert ranks == EXPECTED_RANKS
 
 
-def test_corpus_tests_ignore_runtime_files_in_source(tmp_path, monkeypatch):
+def test_corpus_tests_ignore_runtime_files_in_source(tmp_path):
     source = _copy_corpus(tmp_path / "source")
     (source / "personal" / "eval-baseline.json").write_text(json.dumps({"retrieval": {"hit_at_1": 0.0}}), encoding="utf-8")
     (source / "personal" / recall.USAGE_LOG).write_text(
@@ -174,10 +175,6 @@ def test_corpus_tests_ignore_runtime_files_in_source(tmp_path, monkeypatch):
     root = _copy_corpus(tmp_path / "eval", source=source)
     assert not (root / "personal" / "eval-baseline.json").exists()
     assert not (root / "personal" / recall.USAGE_LOG).exists()
-    monkeypatch.setenv("MEMORY_HOME", str(root / "personal"))
-    test_retrieval_meets_regression_thresholds(root)
-    test_retrieval_misses_false_hits_and_ranks_snapshot(root)
-    test_retrieval_probes_each_scoring_route(root)
 
 
 def test_retrieval_does_not_write_usage(corpus):
